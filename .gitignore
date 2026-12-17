@@ -1,0 +1,15 @@
+# Python / FastAPI backend
+backend/.env
+backend/.venv/
+**/__pycache__/
+*.pyc
+
+# Next.js frontend
+frontend/node_modules/
+frontend/.next/
+frontend/out/
+.env*.local
+
+# OS / Editor
+.DS_Store
+Thumbs.db
