@@ -71,6 +71,7 @@ _JIJI_CACHE: Dict[str, Tuple[float, List[Dict[str, Any]]]] = {}
 CATEGORY_CONFIG: Dict[str, Dict[str, Any]] = {
     "flights": {
         "label": "Flight Tickets",
+        "geoapify_cats": "airport,service.travel_agency",
         "nominatim_terms": ["airport", "travel agency"],
         "overpass_filter": '["aeroway"~"aerodrome|terminal"]',
         "statuses": ["Available", "Few Seats Left", "Available", "Direct / 1-Stop", "Flexible Fare", "Call Airline"],
@@ -78,6 +79,7 @@ CATEGORY_CONFIG: Dict[str, Dict[str, Any]] = {
     },
     "hotels": {
         "label": "Hotels & Stays",
+        "geoapify_cats": "accommodation.hotel,accommodation.guest_house,accommodation.motel",
         "nominatim_terms": ["hotel", "guest house"],
         "overpass_filter": '["tourism"~"hotel|guest_house|motel|hostel|resort"]',
         "statuses": ["Rooms Available", "Available", "2 Rooms Left", "Free Cancellation", "Available", "Call Desk"],
@@ -85,6 +87,7 @@ CATEGORY_CONFIG: Dict[str, Dict[str, Any]] = {
     },
     "restaurants": {
         "label": "Restaurants",
+        "geoapify_cats": "catering.restaurant,catering.fast_food",
         "nominatim_terms": ["restaurant", "fast food"],
         "overpass_filter": '["amenity"~"restaurant|fast_food|food_court"]',
         "statuses": ["Open Now", "Dine-In / Delivery", "Busy", "Open Now", "Takeout Ready", "Reserve"],
@@ -92,6 +95,7 @@ CATEGORY_CONFIG: Dict[str, Dict[str, Any]] = {
     },
     "lounge": {
         "label": "Lounges & Bars",
+        "geoapify_cats": "catering.bar,catering.pub,catering.cafe",
         "nominatim_terms": ["bar", "nightclub"],
         "overpass_filter": '["amenity"~"bar|pub|nightclub|cafe"]',
         "statuses": ["Open Now", "VIP Tables", "Happy Hour", "Open Now", "Cover Applies", "Reserve"],
@@ -99,6 +103,7 @@ CATEGORY_CONFIG: Dict[str, Dict[str, Any]] = {
     },
     "food": {
         "label": "Food & Meals",
+        "geoapify_cats": "catering.restaurant,catering.fast_food,commercial.food_and_drink",
         "nominatim_terms": ["restaurant", "supermarket"],
         "overpass_filter": '["amenity"~"restaurant|fast_food|cafe"]',
         "statuses": ["Fresh / Ready", "In Stock", "Fast Delivery", "Open Now", "In Stock", "Call Ahead"],
@@ -106,6 +111,7 @@ CATEGORY_CONFIG: Dict[str, Dict[str, Any]] = {
     },
     "snacks": {
         "label": "Snacks & Bakery",
+        "geoapify_cats": "catering.cafe,commercial.food_and_drink,commercial.supermarket",
         "nominatim_terms": ["bakery", "supermarket"],
         "overpass_filter": '["shop"~"bakery|confectionery|supermarket|convenience"]',
         "statuses": ["In Stock", "Fresh Batch", "Low Stock", "In Stock", "In Stock", "Call Ahead"],
@@ -113,6 +119,7 @@ CATEGORY_CONFIG: Dict[str, Dict[str, Any]] = {
     },
     "drinks": {
         "label": "Drinks & Beverages",
+        "geoapify_cats": "commercial.food_and_drink,commercial.supermarket,catering.cafe",
         "nominatim_terms": ["supermarket", "cafe"],
         "overpass_filter": '["shop"~"beverages|wine|supermarket|convenience"]',
         "statuses": ["Chilled / Stock", "In Stock", "Low Stock", "In Stock", "In Stock", "Call Ahead"],
@@ -120,6 +127,7 @@ CATEGORY_CONFIG: Dict[str, Dict[str, Any]] = {
     },
     "boutiques": {
         "label": "Boutiques & Fashion",
+        "geoapify_cats": "commercial.clothing,commercial.shopping_mall,commercial.department_store",
         "nominatim_terms": ["clothes", "boutique"],
         "overpass_filter": '["shop"~"clothes|boutique|shoes|fashion|jewelry|bag|cosmetics"]',
         "statuses": ["In Stock", "New Arrival", "Limited Sizes", "In Stock", "In Stock", "Call Store"],
@@ -127,6 +135,7 @@ CATEGORY_CONFIG: Dict[str, Dict[str, Any]] = {
     },
     "tech": {
         "label": "Tech Gadgets",
+        "geoapify_cats": "commercial.elektronics,commercial.shopping_mall,commercial.department_store",
         "nominatim_terms": ["electronics", "mobile phone"],
         "overpass_filter": '["shop"~"electronics|mobile_phone|computer|mall"]',
         "statuses": ["In Stock", "In Stock", "Low Stock", "In Stock", "Warranty Incl.", "Call Ahead"],
@@ -134,6 +143,7 @@ CATEGORY_CONFIG: Dict[str, Dict[str, Any]] = {
     },
     "stores": {
         "label": "Stores & Malls",
+        "geoapify_cats": "commercial.supermarket,commercial.shopping_mall,commercial.department_store",
         "nominatim_terms": ["supermarket", "mall"],
         "overpass_filter": '["shop"~"supermarket|convenience|department_store|mall"]',
         "statuses": ["In Stock", "In Stock", "Low Stock", "In Stock", "In Stock", "Call Ahead"],
@@ -391,7 +401,32 @@ def default_venues_for_category(
 async def geocode_location(
     client: httpx.AsyncClient, location: str
 ) -> Optional[Tuple[float, float, str]]:
-    """Geocode text query using Nominatim first, then Photon fallback."""
+    """Geocode text query using Geoapify first (if configured), then Nominatim and Photon."""
+    geoapify_key = os.getenv("GEOAPIFY_API_KEY", "").strip()
+    if geoapify_key:
+        try:
+            resp = await client.get(
+                "https://api.geoapify.com/v1/geocode/search",
+                params={"text": location, "limit": 1, "apiKey": geoapify_key},
+            )
+            resp.raise_for_status()
+            feats = resp.json().get("features") or []
+            if feats:
+                coords = feats[0]["geometry"]["coordinates"]
+                props = feats[0].get("properties") or {}
+                label = (
+                    props.get("formatted")
+                    or ", ".join(
+                        str(p)
+                        for p in (props.get("suburb"), props.get("city"), props.get("country"))
+                        if p
+                    )
+                    or location
+                )
+                return (float(coords[1]), float(coords[0]), str(label))
+        except Exception:
+            pass
+
     try:
         resp = await client.get(
             "https://nominatim.openstreetmap.org/search",
@@ -432,6 +467,83 @@ async def geocode_location(
         pass
 
     return None
+
+
+async def fetch_geoapify_places(
+    client: httpx.AsyncClient,
+    origin_lat: float,
+    origin_lon: float,
+    category: str,
+    resolved_label: str,
+    used_gps: bool,
+) -> List[Dict[str, Any]]:
+    """Query Geoapify Places v2 for verified global venues in the target category."""
+    geoapify_key = os.getenv("GEOAPIFY_API_KEY", "").strip()
+    if not geoapify_key:
+        return []
+
+    cat_cfg = CATEGORY_CONFIG.get(category, CATEGORY_CONFIG["stores"])
+    geo_cats = str(cat_cfg.get("geoapify_cats") or "commercial.supermarket")
+    radius_m = 45000 if category == "flights" else 12000
+
+    try:
+        resp = await client.get(
+            "https://api.geoapify.com/v2/places",
+            params={
+                "categories": geo_cats,
+                "filter": f"circle:{origin_lon:.6f},{origin_lat:.6f},{radius_m}",
+                "bias": f"proximity:{origin_lon:.6f},{origin_lat:.6f}",
+                "limit": 12,
+                "apiKey": geoapify_key,
+            },
+        )
+        resp.raise_for_status()
+        feats = resp.json().get("features") or []
+        stores: List[Dict[str, Any]] = []
+        seen_names = set()
+        for feat in feats:
+            props = feat.get("properties") or {}
+            name = str(props.get("name") or "").strip()
+            if not name:
+                continue
+            norm = name.lower()
+            if norm in seen_names:
+                continue
+            seen_names.add(norm)
+            coords = (feat.get("geometry") or {}).get("coordinates") or []
+            if len(coords) < 2:
+                continue
+            slon, slat = float(coords[0]), float(coords[1])
+            dist = max(0.2, haversine_km(origin_lat, origin_lon, slat, slon))
+            addr = (
+                str(props.get("address_line2") or "").strip()
+                or str(props.get("formatted") or "").strip()
+                or resolved_label
+            )
+            cats = props.get("categories") or []
+            shop_type = str(cats[-1]).split(".")[-1] if cats else category
+            stores.append(
+                {
+                    "name": name,
+                    "address": addr[:68],
+                    "shop_type": shop_type,
+                    "distance": f"{dist:.1f} km",
+                    "distance_km": dist,
+                    "eta_mins": estimate_eta_mins(dist),
+                    "lat": slat,
+                    "lon": slon,
+                    "maps_url": maps_directions_url(
+                        slat,
+                        slon,
+                        origin_lat if used_gps else None,
+                        origin_lon if used_gps else None,
+                    ),
+                }
+            )
+        stores.sort(key=lambda s: float(s["distance_km"]))
+        return stores[:6]
+    except Exception:
+        return []
 
 
 async def fetch_osm_stores(
@@ -476,6 +588,25 @@ async def fetch_osm_stores(
                     _STORE_CACHE[cache_key] = (now + 60.0, fallback)
                     return fallback
                 origin_lat, origin_lon, resolved_label = geo
+
+            # Primary: Geoapify Places v2 (fast, global, category-accurate)
+            geo_places = await fetch_geoapify_places(
+                client, origin_lat, origin_lon, category, resolved_label, used_gps
+            )
+            if len(geo_places) >= 3:
+                payload = {
+                    "resolved_location": resolved_label,
+                    "user_lat": origin_lat,
+                    "user_lon": origin_lon,
+                    "location_source": (
+                        "Live GPS + Geoapify Places"
+                        if used_gps
+                        else "Geoapify Places Live (OSM)"
+                    ),
+                    "stores": geo_places,
+                }
+                _STORE_CACHE[cache_key] = (now + 600.0, payload)
+                return payload
 
             delta_lat = radius_deg
             delta_lon = radius_deg / max(0.25, math.cos(math.radians(origin_lat)))
@@ -1251,6 +1382,33 @@ async def health() -> Dict[str, str]:
 
 @app.post("/api/reverse-geocode", response_model=ReverseGeocodeResponse)
 async def reverse_geocode(req: ReverseGeocodeRequest) -> ReverseGeocodeResponse:
+    geoapify_key = os.getenv("GEOAPIFY_API_KEY", "").strip()
+    if geoapify_key:
+        try:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(5.0, connect=3.0)) as client:
+                resp = await client.get(
+                    "https://api.geoapify.com/v1/geocode/reverse",
+                    params={"lat": req.lat, "lon": req.lon, "apiKey": geoapify_key},
+                )
+                resp.raise_for_status()
+                feats = resp.json().get("features") or []
+                if feats:
+                    props = feats[0].get("properties") or {}
+                    parts = [
+                        props.get("suburb") or props.get("neighbourhood") or props.get("street"),
+                        props.get("city") or props.get("state"),
+                        props.get("country"),
+                    ]
+                    cleaned = [str(p).strip() for p in parts if p and str(p).strip()]
+                    if cleaned:
+                        return ReverseGeocodeResponse(
+                            location=", ".join(dict.fromkeys(cleaned)),
+                            lat=req.lat,
+                            lon=req.lon,
+                        )
+        except Exception:
+            pass
+
     headers = {"User-Agent": OSM_USER_AGENT, "Accept": "application/json"}
     try:
         async with httpx.AsyncClient(
