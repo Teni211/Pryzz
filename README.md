@@ -1,21 +1,90 @@
-# Pryzz — Real-Time Price Oracle & Local Store Navigator
+# Pryzz — Know the Price. Nail the Place.
 
-**Know the Price. Nail the Place.**
+> **An AI-powered hyperlocal price oracle and place-discovery companion built for travelers, tourists, and people relocating to a new city, state, or country.**
 
-Pryzz is a zero-paywall, AI-powered real-time price comparison and local store navigation web app built for **desktop, iOS, and Android**. Search any product, meal, hotel, flight, or hangout spot to compare live verified prices, discover real nearby OpenStreetMap venues, inspect 7-day price trajectories, check destination time zones, and launch turn-by-turn Google Maps directions in seconds.
+**Live Web App:** [https://pryzz.vercel.app](https://pryzz.vercel.app) · **Live API:** [https://pryzz-api.vercel.app](https://pryzz-api.vercel.app)
+
+![Pryzz Home Screen](docs/pryzz-home.jpg)
+
+---
+
+## The Problem
+
+Arriving in an unfamiliar city—whether for a quick trip, a vacation, or a permanent move—comes with constant friction:
+
+- **Information overload & tab-hopping:** Finding a good spot to eat, relax, buy groceries, grab a gadget, book a hotel, or check flight tickets means bouncing between map apps, search engines, review sites, and local marketplaces.
+- **Unpredictable local pricing:** Online listings rarely match what things actually cost on nearby shelves, making it easy for newcomers and tourists to overpay.
+- **Missing local context:** Map apps show where a place is, not whether it offers the best value, how current prices compare to the regional average, what time it is locally, or how to get there efficiently in your preferred currency.
+
+## The Solution
+
+**Pryzz** removes the guesswork of navigating life in a new location. It combines real-time retail price intelligence with hyperlocal place discovery so you can immediately find the nearest—and best-value—places to relax, eat, shop, stay, and travel in one place.
+
+With a single search or category tap, Pryzz:
+1. **Locks onto your location** automatically via browser GPS (with reverse-geocoding) or custom neighborhood/city selection.
+2. **Discovers verified nearby venues** matched to your exact category (`Restaurants`, `Flight Tickets`, `Food`, `Snacks`, `Drinks`, `Tech Gadgets`, `Hotels`, `Boutiques`, `Stores`, `Lounges`).
+3. **Synthesizes live regional prices** using Google Shopping/Search snippets, regional listings, live FX conversion, and Gemini structured JSON output.
+4. **Ranks the best-value options** side-by-side with exact Haversine distances (`km`), estimated drive times, 7-day price trajectories, live destination time zones, and one-tap Google Maps turn-by-turn directions.
+
+---
+
+## Architecture Diagram
+
+```mermaid
+flowchart TD
+    U["User Device (Desktop, iOS, Android)"] -->|GPS / City + Query + Currency| FE["Next.js 16 Frontend (Vercel)"]
+    FE -->|POST /api/search or /api/reverse-geocode| API["FastAPI Oracle Backend (Vercel)"]
+
+    subgraph Data_Engine ["Concurrent Dual-Pipeline Data Engine"]
+        API -->|Category-filtered POI lookup| GEO["Geoapify Places v2 & Geocoding"]
+        GEO -->|Fallback if needed| OSM["OpenStreetMap (Nominatim / Overpass / Photon)"]
+        API -->|Live web & shopping prices| SERP["Serper.dev (Google Shopping & Search)"]
+        API -->|Regional retail listings| JIJI["Jiji Nigeria API"]
+        API -->|Live USD exchange rates| FX["ExchangeRate-API"]
+    end
+
+    GEO --> AI["Gemini 3.5 Flash Lite (Structured JSON Synthesis)"]
+    OSM --> AI
+    SERP --> AI
+    JIJI --> AI
+    FX --> AI
+
+    AI -->|Ranked Venues, Verified Prices, 7-Day Trend| FE
+    FE -->|One-Tap Turn-by-Turn Routing| GMAPS["Google Maps Directions"]
+    FE -->|Interactive Pin Preview| OSM_MAP["OpenStreetMap Live Embed"]
+```
 
 ---
 
 ## Key Features
 
-- **10-Category Real-Time Search**: Supports **Restaurants**, **Flight Tickets**, **Food**, **Snacks**, **Drinks**, **Tech Gadgets**, **Hotels**, **Boutiques**, **Stores**, and **Lounges**.
-- **Automatic GPS & Location Lock**: Detects live browser GPS (`navigator.geolocation`) on load with reverse-geocoding, or lets you pick presets / type any neighborhood or city.
-- **Real Nearby OpenStreetMap Venues**: Discovers real physical venues around your coordinates with street addresses, Haversine distances (`km`), estimated drive times (`~min`), and an interactive **Live Store Map** pin preview.
-- **Live Pricing & Multi-Currency Conversion**: Synthesizes live retail & search results into `NGN (₦)`, `USD ($)`, `EUR (€)`, and `GBP (£)` using live USD exchange rates.
-- **Turn-by-Turn Navigation & Shareable Quotes**: One-tap Google Maps driving directions (`origin` + `destination`) and clipboard quote sharing.
-- **7-Day Price Trajectory & Instant Savings Guard**: Interactive SVG volatility sparkline (`Day 1`–`Day 7`) and live trip savings spread calculation.
-- **Tourist World Clock & Local Discovery**: Live ticking multi-city time zone clock (`12H`/`24H`) and curated location-aware recommendations ("Popular Things to Try") that jump straight back to live search & routing.
-- **Light & Dark Mode + Mobile-First UX**: Persistent theme switcher, `Space Grotesk` + `Plus Jakarta Sans` + `JetBrains Mono` typography, and `44px+` touch targets.
+- **10-Category Real-Time Search:** Supports **Restaurants**, **Flight Tickets**, **Food**, **Snacks**, **Drinks**, **Tech Gadgets**, **Hotels**, **Boutiques**, **Stores**, and **Lounges**.
+- **Automatic GPS & Location Lock:** Detects live browser GPS (`navigator.geolocation`) on load with reverse-geocoding, or lets you pick quick presets / type any neighborhood or city worldwide.
+- **Verified Nearby Venues & Live Store Map:** Discovers real physical venues around your coordinates with street addresses, Haversine distances (`km`), estimated drive times (`~min`), and an interactive **Live Store Map** pin preview.
+- **Live Pricing & Multi-Currency Conversion:** Synthesizes live retail & search results into `NGN (₦)`, `USD ($)`, `EUR (€)`, and `GBP (£)` using live USD exchange rates.
+- **Turn-by-Turn Navigation & Shareable Quotes:** One-tap Google Maps driving directions (`origin` + `destination`) and clipboard quote sharing.
+- **7-Day Price Trajectory & Instant Savings Guard:** Interactive SVG volatility sparkline (`Day 1`–`Day 7`) and live trip savings spread calculation.
+- **Tourist World Clock & Local Discovery:** Live ticking multi-city time zone clock (`12H`/`24H`) and curated location-aware recommendations (*Popular Things to Try*) that jump straight back to live search & routing.
+- **Light & Dark Mode + Mobile-First UX:** Persistent theme switcher, `Space Grotesk` + `Plus Jakarta Sans` + `JetBrains Mono` typography, and `44px+` touch targets.
+
+---
+
+## Roadmap
+
+### Phase 1: Data Accuracy & Search Reliability
+- **Caching & Dedicated Place Fallback:** Add Redis/database caching for search and POI lookups, and pair OpenStreetMap discovery with a managed places fallback so public API rate limits never slow down searches.
+- **Price Confidence & Freshness Badges:** Surface data freshness timestamps and confidence tags (`Live Listing`, `Market Estimate`, or `7-Day Avg`) on every result.
+- **Deduplicated Venue Index:** Merge duplicate store entries across map sources and compute accurate distances and travel times.
+- **Structured Travel Queries:** Add date, route, and guest inputs for **Flight Tickets** and **Hotels**.
+
+### Phase 2: Traveler & Relocator Workflows
+- **Saved Trip & Move Lists:** Organize found places, prices, and map links into reusable lists for trips or relocations.
+- **Multi-Stop Route Order:** Sequence multiple nearby stops (groceries, food, essentials, lounges) into a practical order.
+- **Price-Drop Alerts:** Track prices on flights, gadgets, and essentials and alert users when prices fall.
+
+### Phase 3: Affordable Tiers & New Capabilities
+- **Accessible Plans for Travelers & Newcomers:** Keep core search and navigation free, introduce a low-cost **7-Day Trip Pass** for short visitors, and offer an affordable **Monthly Relocator/Pro** tier for ongoing alerts and multi-stop planning.
+- **Newcomer Starter Packs & "Open Now" Filter:** One-tap arrival checklists (groceries, essentials, dining, stays) filtered by live local hours.
 
 ---
 
@@ -24,12 +93,13 @@ Pryzz is a zero-paywall, AI-powered real-time price comparison and local store n
 In accordance with hackathon rules, Pryzz builds on and credits the following open-source libraries, frameworks, public APIs, and AI tools:
 
 ### Frameworks & Libraries
-- **Frontend**: [Next.js 16](https://nextjs.org/) (App Router, TypeScript), [React 19](https://react.dev/), [Tailwind CSS v4](https://tailwindcss.com/), [Framer Motion](https://www.framer.com/motion/), [Lucide React](https://lucide.dev/)
-- **Fonts**: `Space Grotesk`, `Plus Jakarta Sans`, and `JetBrains Mono` via Google Fonts (`next/font/google`)
-- **Backend**: [FastAPI](https://fastapi.tiangolo.com/), [Uvicorn](https://www.uvicorn.org/), [HTTPX](https://www.python-httpx.org/), [Pydantic](https://docs.pydantic.dev/)
+- **Frontend:** [Next.js 16](https://nextjs.org/) (App Router, TypeScript), [React 19](https://react.dev/), [Tailwind CSS v4](https://tailwindcss.com/), [Framer Motion](https://www.framer.com/motion/), [Lucide React](https://lucide.dev/)
+- **Fonts:** `Space Grotesk`, `Plus Jakarta Sans`, and `JetBrains Mono` via Google Fonts (`next/font/google`)
+- **Backend:** [FastAPI](https://fastapi.tiangolo.com/), [Uvicorn](https://www.uvicorn.org/), [HTTPX](https://www.python-httpx.org/), [Pydantic](https://docs.pydantic.dev/)
 
 ### Public APIs & Data Sources
-- **[OpenStreetMap](https://www.openstreetmap.org/)** (Nominatim Geocoding, Reverse Geocoding, Bounded POI Search, Overpass API, & Mapnik Embed) — *© OpenStreetMap contributors*
+- **[Geoapify](https://www.geoapify.com/)** — Places v2, Geocoding, and Reverse Geocoding
+- **[OpenStreetMap](https://www.openstreetmap.org/)** (Nominatim, Overpass API, & Mapnik Embed) — *© OpenStreetMap contributors*
 - **[Photon by Komoot](https://photon.komoot.io/)** — Geocoding fallback
 - **[ExchangeRate-API](https://www.exchangerate-api.com/)** (`api.exchangerate-api.com/v4/latest/USD`) — Live currency exchange rates
 - **[Jiji Nigeria](https://jiji.ng/)** — Secondary regional retail listings fallback
@@ -46,8 +116,10 @@ In accordance with hackathon rules, Pryzz builds on and credits the following op
 ```text
 pryzz/
 ├── backend/
-│   ├── main.py              # FastAPI server, OSM store discovery, Serper + Gemini synthesis
+│   ├── main.py              # FastAPI server, Geoapify/OSM discovery, Serper + Gemini synthesis
 │   └── requirements.txt     # Python dependencies
+├── docs/
+│   └── pryzz-home.jpg       # Home screen preview
 ├── frontend/
 │   ├── app/
 │   │   ├── globals.css      # Tailwind v4 + Dark/Light custom variant
@@ -76,6 +148,7 @@ Create `backend/.env` with your keys:
 ```env
 SERPER_API_KEY=your_serper_api_key
 GEMINI_API_KEY=your_gemini_api_key
+GEOAPIFY_API_KEY=your_geoapify_api_key
 ```
 Start the API server:
 ```bash
@@ -89,11 +162,3 @@ npm install
 npm run dev
 ```
 Open `http://localhost:3000`.
-
----
-
-## Deployment on Vercel
-
-Deploy as two Vercel projects from this repository:
-1. **Backend (`pryzz-api`)**: Root Directory = `backend`, add `SERPER_API_KEY` and `GEMINI_API_KEY` in Environment Variables.
-2. **Frontend (`pryzz`)**: Root Directory = `frontend`, add `NEXT_PUBLIC_SEARCH_URL=https://<your-backend-domain>/api/search` in Environment Variables.
