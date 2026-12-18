@@ -1,20 +1,29 @@
 import asyncio
-import hashlib
+from collections import defaultdict, deque
+from datetime import datetime, timezone
 import json
+import logging
 import math
 import os
 from pathlib import Path
 import re
 import statistics
 import time
-from typing import Any, Dict, List, Literal, Optional, Tuple
+from typing import Any, Deque, Dict, List, Literal, Optional, Tuple
+from urllib.parse import urlparse
 
 import httpx
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from google import genai
 from google.genai import types
 from pydantic import BaseModel, Field
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+)
+logger = logging.getLogger("pryzz.oracle")
 
 
 def _load_local_env() -> None:
@@ -43,7 +52,7 @@ CURRENCY_SYMBOLS: Dict[str, str] = {
     "GBP": "£",
 }
 
-DEFAULT_FX_RATES_FROM_USD: Dict[str, float] = {
+FALLBACK_FX_RATES_FROM_USD: Dict[str, float] = {
     "NGN": 1385.0,
     "USD": 1.0,
     "EUR": 0.927,
@@ -57,16 +66,42 @@ SERPER_GL_CODES: Dict[str, str] = {
     "GBP": "uk",
 }
 
-OSM_USER_AGENT = "PryzzPriceOracle/2.1 (https://pryzz.local; contact@pryzz.local)"
+OSM_USER_AGENT = "PryzzPriceOracle/2.2 (https://pryzz.vercel.app; contact@pryzz.local)"
 WEB_USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
     "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 )
 
-# Caches: {key: (expires_at, payload)}
-_STORE_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
-_FX_CACHE: Tuple[float, Dict[str, float]] = (0.0, dict(DEFAULT_FX_RATES_FROM_USD))
+DEFAULT_ALLOWED_ORIGINS = [
+    "https://pryzz.vercel.app",
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+]
+
+
+def _get_allowed_origins() -> List[str]:
+    raw = os.getenv("ALLOWED_ORIGINS", "").strip()
+    if raw:
+        return [o.strip().rstrip("/") for o in raw.split(",") if o.strip()]
+    return DEFAULT_ALLOWED_ORIGINS
+
+
+# Caches & Rate Limiting
+_VENUE_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+_FX_CACHE: Tuple[float, Dict[str, float], str] = (
+    0.0,
+    dict(FALLBACK_FX_RATES_FROM_USD),
+    "fallback",
+)
 _JIJI_CACHE: Dict[str, Tuple[float, List[Dict[str, Any]]]] = {}
+
+# Real timestamped price observations: {(clean_query, currency): [{"timestamp": iso, "price": float}]}
+_PRICE_OBSERVATIONS: Dict[Tuple[str, str], List[Dict[str, Any]]] = defaultdict(list)
+
+# Sliding-window IP rate limit: 30 requests per 60 seconds
+_RATE_LIMIT_WINDOW_S = 60.0
+_RATE_LIMIT_MAX_REQ = 30
+_IP_REQUEST_LOG: Dict[str, Deque[float]] = defaultdict(deque)
 
 CATEGORY_CONFIG: Dict[str, Dict[str, Any]] = {
     "flights": {
@@ -74,7 +109,6 @@ CATEGORY_CONFIG: Dict[str, Dict[str, Any]] = {
         "geoapify_cats": "airport,service.travel_agency",
         "nominatim_terms": ["airport", "travel agency"],
         "overpass_filter": '["aeroway"~"aerodrome|terminal"]',
-        "statuses": ["Available", "Few Seats Left", "Available", "Direct / 1-Stop", "Flexible Fare", "Call Airline"],
         "use_jiji": False,
     },
     "hotels": {
@@ -82,7 +116,6 @@ CATEGORY_CONFIG: Dict[str, Dict[str, Any]] = {
         "geoapify_cats": "accommodation.hotel,accommodation.guest_house,accommodation.motel",
         "nominatim_terms": ["hotel", "guest house"],
         "overpass_filter": '["tourism"~"hotel|guest_house|motel|hostel|resort"]',
-        "statuses": ["Rooms Available", "Available", "2 Rooms Left", "Free Cancellation", "Available", "Call Desk"],
         "use_jiji": False,
     },
     "restaurants": {
@@ -90,7 +123,6 @@ CATEGORY_CONFIG: Dict[str, Dict[str, Any]] = {
         "geoapify_cats": "catering.restaurant,catering.fast_food",
         "nominatim_terms": ["restaurant", "fast food"],
         "overpass_filter": '["amenity"~"restaurant|fast_food|food_court"]',
-        "statuses": ["Open Now", "Dine-In / Delivery", "Busy", "Open Now", "Takeout Ready", "Reserve"],
         "use_jiji": False,
     },
     "lounge": {
@@ -98,7 +130,6 @@ CATEGORY_CONFIG: Dict[str, Dict[str, Any]] = {
         "geoapify_cats": "catering.bar,catering.pub,catering.cafe",
         "nominatim_terms": ["bar", "nightclub"],
         "overpass_filter": '["amenity"~"bar|pub|nightclub|cafe"]',
-        "statuses": ["Open Now", "VIP Tables", "Happy Hour", "Open Now", "Cover Applies", "Reserve"],
         "use_jiji": False,
     },
     "food": {
@@ -106,7 +137,6 @@ CATEGORY_CONFIG: Dict[str, Dict[str, Any]] = {
         "geoapify_cats": "catering.restaurant,catering.fast_food,commercial.food_and_drink",
         "nominatim_terms": ["restaurant", "supermarket"],
         "overpass_filter": '["amenity"~"restaurant|fast_food|cafe"]',
-        "statuses": ["Fresh / Ready", "In Stock", "Fast Delivery", "Open Now", "In Stock", "Call Ahead"],
         "use_jiji": True,
     },
     "snacks": {
@@ -114,7 +144,6 @@ CATEGORY_CONFIG: Dict[str, Dict[str, Any]] = {
         "geoapify_cats": "catering.cafe,commercial.food_and_drink,commercial.supermarket",
         "nominatim_terms": ["bakery", "supermarket"],
         "overpass_filter": '["shop"~"bakery|confectionery|supermarket|convenience"]',
-        "statuses": ["In Stock", "Fresh Batch", "Low Stock", "In Stock", "In Stock", "Call Ahead"],
         "use_jiji": True,
     },
     "drinks": {
@@ -122,7 +151,6 @@ CATEGORY_CONFIG: Dict[str, Dict[str, Any]] = {
         "geoapify_cats": "commercial.food_and_drink,commercial.supermarket,catering.cafe",
         "nominatim_terms": ["supermarket", "cafe"],
         "overpass_filter": '["shop"~"beverages|wine|supermarket|convenience"]',
-        "statuses": ["Chilled / Stock", "In Stock", "Low Stock", "In Stock", "In Stock", "Call Ahead"],
         "use_jiji": True,
     },
     "boutiques": {
@@ -130,7 +158,6 @@ CATEGORY_CONFIG: Dict[str, Dict[str, Any]] = {
         "geoapify_cats": "commercial.clothing,commercial.shopping_mall,commercial.department_store",
         "nominatim_terms": ["clothes", "boutique"],
         "overpass_filter": '["shop"~"clothes|boutique|shoes|fashion|jewelry|bag|cosmetics"]',
-        "statuses": ["In Stock", "New Arrival", "Limited Sizes", "In Stock", "In Stock", "Call Store"],
         "use_jiji": True,
     },
     "tech": {
@@ -138,7 +165,6 @@ CATEGORY_CONFIG: Dict[str, Dict[str, Any]] = {
         "geoapify_cats": "commercial.elektronics,commercial.shopping_mall,commercial.department_store",
         "nominatim_terms": ["electronics", "mobile phone"],
         "overpass_filter": '["shop"~"electronics|mobile_phone|computer|mall"]',
-        "statuses": ["In Stock", "In Stock", "Low Stock", "In Stock", "Warranty Incl.", "Call Ahead"],
         "use_jiji": True,
     },
     "stores": {
@@ -146,15 +172,14 @@ CATEGORY_CONFIG: Dict[str, Dict[str, Any]] = {
         "geoapify_cats": "commercial.supermarket,commercial.shopping_mall,commercial.department_store",
         "nominatim_terms": ["supermarket", "mall"],
         "overpass_filter": '["shop"~"supermarket|convenience|department_store|mall"]',
-        "statuses": ["In Stock", "In Stock", "Low Stock", "In Stock", "In Stock", "Call Ahead"],
         "use_jiji": True,
     },
 }
 
 
 class ReverseGeocodeRequest(BaseModel):
-    lat: float
-    lon: float
+    lat: float = Field(..., ge=-90.0, le=90.0)
+    lon: float = Field(..., ge=-180.0, le=180.0)
 
 
 class ReverseGeocodeResponse(BaseModel):
@@ -167,63 +192,104 @@ class SearchRequest(BaseModel):
     query: str = Field(..., min_length=1, max_length=200)
     location: str = Field(default="GRA, Port Harcourt", min_length=1, max_length=160)
     currency: CurrencyCode = "NGN"
-    user_lat: Optional[float] = None
-    user_lon: Optional[float] = None
+    user_lat: Optional[float] = Field(default=None, ge=-90.0, le=90.0)
+    user_lon: Optional[float] = Field(default=None, ge=-180.0, le=180.0)
     used_gps: bool = False
 
 
-class LiveListing(BaseModel):
+class MarketListing(BaseModel):
     title: str
+    merchant: str
+    condition: str
     price: float
     currency_symbol: str
-    location: str
     url: str
     source: str
+    checked_at: str
 
 
-class StoreResult(BaseModel):
+class VenueResult(BaseModel):
     name: str
     address: str
     shop_type: str
-    stock_status: str
-    price: float
+    availability_note: str
     distance: str
+    distance_km: float
     eta_mins: int
+    distance_mode: Literal["road_routing", "straight_line_estimate"]
     lat: float
     lon: float
     maps_url: str
 
 
+class PriceObservationPoint(BaseModel):
+    timestamp: str
+    price: float
+
+
 class SearchResponse(BaseModel):
     product_name: str
     category: str
-    best_price: float
+    price_verified: bool
+    best_price: Optional[float]
+    median_price: Optional[float]
+    high_price: Optional[float]
     currency_symbol: str
-    regional_avg_delta: str
+    price_delta_note: Optional[str]
     resolved_location: str
     user_lat: float
     user_lon: float
     location_source: str
     price_source: str
+    fx_source: Literal["live", "fallback"]
     live_fx_rate: float
-    stores: List[StoreResult]
-    live_listings: List[LiveListing]
-    trend_7d: List[float]
+    checked_at: str
+    venues: List[VenueResult]
+    listings: List[MarketListing]
+    observations: List[PriceObservationPoint]
 
 
-app = FastAPI(title="Pryzz Retail Oracle API", version="2.1.0")
+app = FastAPI(title="Pryzz Retail Oracle API", version="2.2.0")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=_get_allowed_origins(),
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Content-Type", "Accept"],
 )
 
 
+def _check_rate_limit(request: Request) -> None:
+    if os.getenv("DISABLE_RATE_LIMIT", "").lower() == "true":
+        return
+    client_ip = request.client.host if request.client else "unknown"
+    now = time.monotonic()
+    q = _IP_REQUEST_LOG[client_ip]
+    while q and now - q[0] > _RATE_LIMIT_WINDOW_S:
+        q.popleft()
+    if len(q) >= _RATE_LIMIT_MAX_REQ:
+        raise HTTPException(
+            status_code=429,
+            detail="Rate limit exceeded. Please wait a minute before making more searches.",
+        )
+    q.append(now)
+
+
+def validate_external_url(url: str) -> Optional[str]:
+    """Ensure external URLs use http or https to prevent javascript:/data: injection."""
+    if not url:
+        return None
+    try:
+        parsed = urlparse(url.strip())
+        if parsed.scheme in ("http", "https") and parsed.netloc:
+            return url.strip()
+    except Exception:
+        return None
+    return None
+
+
 def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
-    """Calculate great-circle distance in kilometers."""
     radius_km = 6371.0
     phi1 = math.radians(lat1)
     phi2 = math.radians(lat2)
@@ -297,111 +363,50 @@ def format_osm_address(item: Dict[str, Any], fallback_loc: str) -> str:
     return fallback_loc
 
 
-def default_venues_for_category(
-    category: str,
-    location: str,
-    user_lat: Optional[float] = None,
-    user_lon: Optional[float] = None,
-    used_gps: bool = False,
-) -> Dict[str, Any]:
-    """Curated category-aware coordinates used only when OSM fails completely."""
-    loc = location.lower()
-    if "lagos" in loc or "lekki" in loc:
-        origin = (user_lat or 6.4435, user_lon or 3.4720)
-    elif "london" in loc:
-        origin = (user_lat or 51.5152, user_lon or -0.1419)
-    elif "new york" in loc or "manhattan" in loc:
-        origin = (user_lat or 40.7549, user_lon or -73.9840)
-    elif "tokyo" in loc or "shibuya" in loc:
-        origin = (user_lat or 35.6595, user_lon or 139.7004)
-    else:
-        origin = (user_lat or 4.8156, user_lon or 7.0125)
+async def enrich_road_routing(
+    client: httpx.AsyncClient,
+    origin_lat: float,
+    origin_lon: float,
+    venues: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """Compute real driving road distances & durations via public OSRM Table API."""
+    if not venues:
+        return venues
 
-    olat, olon = origin
-    if category == "flights":
-        seeds = [
-            ("Port Harcourt Int'l Airport (PHC)", "Omagwa, Port Harcourt", "airport", 5.0155, 6.9496),
-            ("Air Peace City Ticketing Office", f"{location}", "travel_agency", olat + 0.012, olon + 0.009),
-            ("Ibom Air Booking Desk", f"{location}", "travel_agency", olat - 0.008, olon + 0.014),
-            ("Wakanow Travel Centre", f"{location}", "travel_agency", olat + 0.015, olon - 0.011),
-            ("Arik / Dana Flight Hub", f"{location}", "travel_agency", olat - 0.013, olon - 0.007),
-        ]
-    elif category == "hotels":
-        seeds = [
-            ("Presidential Hotel", "Aba Rd, GRA Phase 2", "hotel", olat + 0.009, olon + 0.008),
-            ("Novotel Port Harcourt", "Stadium Rd, Rumuomasi", "hotel", olat + 0.016, olon + 0.019),
-            ("Swiss Spirit Hotel & Suites", "Tombia St, New GRA", "hotel", olat + 0.006, olon - 0.009),
-            ("Golden Tulip Hotel", "Evo Rd, GRA Phase 2", "hotel", olat - 0.007, olon + 0.005),
-            ("Le Meridien / City Suites", f"{location}", "hotel", olat - 0.012, olon - 0.011),
-        ]
-    elif category in ("restaurants", "food"):
-        seeds = [
-            ("The Promise Restaurant", "GRA / Evo Rd", "restaurant", olat + 0.006, olon + 0.005),
-            ("Jevinik Restaurant", "Tombia St, New GRA", "restaurant", olat + 0.009, olon - 0.004),
-            ("Kilimanjaro Eatery", "Aba Rd", "fast_food", olat - 0.005, olon + 0.008),
-            ("Native Tray Kitchen", "Old GRA", "restaurant", olat - 0.008, olon - 0.006),
-            ("Genesis Sky Grill", "GRA Phase 2", "restaurant", olat + 0.013, olon + 0.011),
-        ]
-    elif category == "lounge":
-        seeds = [
-            ("Casablanca Lounge & Bar", "GRA Phase 2", "bar", olat + 0.007, olon + 0.006),
-            ("Soho Rooftop Lounge", "New GRA", "nightclub", olat + 0.011, olon - 0.008),
-            ("Papas Grill & Lounge", "Evo Rd, GRA", "bar", olat - 0.006, olon + 0.009),
-            ("The Loft Velvet Lounge", "Old GRA", "bar", olat - 0.009, olon - 0.005),
-            ("Cubana / VIP Lounge", f"{location}", "nightclub", olat + 0.014, olon + 0.012),
-        ]
-    elif category == "boutiques":
-        seeds = [
-            ("Vogue & Stitch Boutique", f"{location}", "boutique", olat + 0.005, olon + 0.006),
-            ("Urban Apparel Studio", f"{location}", "clothes", olat + 0.010, olon - 0.007),
-            ("Luxe Sneaker & Fashion Hub", f"{location}", "shoes", olat - 0.007, olon + 0.008),
-            ("Signature Menswear", f"{location}", "clothes", olat - 0.011, olon - 0.004),
-            ("Heritage Mall Fashion Wing", f"{location}", "boutique", olat + 0.014, olon + 0.011),
-        ]
-    else:
-        seeds = [
-            ("Market Square GRA Phase 2", "Tombia Ext, New GRA", "supermarket", olat + 0.008, olon - 0.009),
-            ("Next Cash & Carry", "Trans Amadi Industrial Layout", "department_store", olat + 0.005, olon + 0.011),
-            ("Spar Mall", "Azikiwe Rd, Old GRA", "mall", olat - 0.012, olon + 0.005),
-            ("Everyday Supermarket", "Olu Obasanjo / GRA", "supermarket", olat + 0.017, olon + 0.016),
-            ("City Tech & Value Mart", f"{location}", "electronics", olat - 0.006, olon - 0.008),
-        ]
-
-    stores = []
-    for name, addr, shop_type, slat, slon in seeds:
-        dist = max(0.2, haversine_km(olat, olon, slat, slon))
-        stores.append(
-            {
-                "name": name,
-                "address": addr,
-                "shop_type": shop_type,
-                "distance": f"{dist:.1f} km",
-                "distance_km": dist,
-                "eta_mins": estimate_eta_mins(dist),
-                "lat": slat,
-                "lon": slon,
-                "maps_url": maps_directions_url(
-                    slat,
-                    slon,
-                    olat if used_gps else None,
-                    olon if used_gps else None,
-                ),
-            }
+    coords_str = f"{origin_lon:.6f},{origin_lat:.6f};" + ";".join(
+        f"{float(v['lon']):.6f},{float(v['lat']):.6f}" for v in venues
+    )
+    try:
+        resp = await client.get(
+            f"https://router.project-osrm.org/table/v1/driving/{coords_str}",
+            params={"sources": "0", "annotations": "distance,duration"},
+            timeout=4.5,
         )
-    stores.sort(key=lambda s: float(s["distance_km"]))
-    return {
-        "resolved_location": location,
-        "user_lat": olat,
-        "user_lon": olon,
-        "location_source": "Curated Local Fallback",
-        "stores": stores,
-    }
+        resp.raise_for_status()
+        data = resp.json()
+        if data.get("code") != "Ok":
+            return venues
+        distances = (data.get("distances") or [[]])[0]
+        durations = (data.get("durations") or [[]])[0]
+        for idx, v in enumerate(venues):
+            d_m = distances[idx + 1] if idx + 1 < len(distances) else None
+            dur_s = durations[idx + 1] if idx + 1 < len(durations) else None
+            if d_m is not None and dur_s is not None and d_m > 0:
+                road_km = round(max(0.2, float(d_m) / 1000.0), 1)
+                eta_m = max(2, int(round(float(dur_s) / 60.0)))
+                v["distance_km"] = road_km
+                v["distance"] = f"{road_km:.1f} km"
+                v["eta_mins"] = eta_m
+                v["distance_mode"] = "road_routing"
+        venues.sort(key=lambda x: float(x["distance_km"]))
+    except Exception as exc:
+        logger.debug("OSRM road routing unavailable, using straight-line fallback: %s", exc)
+    return venues
 
 
 async def geocode_location(
     client: httpx.AsyncClient, location: str
 ) -> Optional[Tuple[float, float, str]]:
-    """Geocode text query using Geoapify first (if configured), then Nominatim and Photon."""
     geoapify_key = os.getenv("GEOAPIFY_API_KEY", "").strip()
     if geoapify_key:
         try:
@@ -477,7 +482,6 @@ async def fetch_geoapify_places(
     resolved_label: str,
     used_gps: bool,
 ) -> List[Dict[str, Any]]:
-    """Query Geoapify Places v2 for verified global venues in the target category."""
     geoapify_key = os.getenv("GEOAPIFY_API_KEY", "").strip()
     if not geoapify_key:
         return []
@@ -499,7 +503,7 @@ async def fetch_geoapify_places(
         )
         resp.raise_for_status()
         feats = resp.json().get("features") or []
-        stores: List[Dict[str, Any]] = []
+        venues: List[Dict[str, Any]] = []
         seen_names = set()
         for feat in feats:
             props = feat.get("properties") or {}
@@ -514,7 +518,7 @@ async def fetch_geoapify_places(
             if len(coords) < 2:
                 continue
             slon, slat = float(coords[0]), float(coords[1])
-            dist = max(0.2, haversine_km(origin_lat, origin_lon, slat, slon))
+            dist = round(max(0.2, haversine_km(origin_lat, origin_lon, slat, slon)), 1)
             addr = (
                 str(props.get("address_line2") or "").strip()
                 or str(props.get("formatted") or "").strip()
@@ -522,14 +526,16 @@ async def fetch_geoapify_places(
             )
             cats = props.get("categories") or []
             shop_type = str(cats[-1]).split(".")[-1] if cats else category
-            stores.append(
+            venues.append(
                 {
                     "name": name,
                     "address": addr[:68],
                     "shop_type": shop_type,
+                    "availability_note": "Verified venue · call ahead for shelf price/stock",
                     "distance": f"{dist:.1f} km",
                     "distance_km": dist,
                     "eta_mins": estimate_eta_mins(dist),
+                    "distance_mode": "straight_line_estimate",
                     "lat": slat,
                     "lon": slon,
                     "maps_url": maps_directions_url(
@@ -540,20 +546,20 @@ async def fetch_geoapify_places(
                     ),
                 }
             )
-        stores.sort(key=lambda s: float(s["distance_km"]))
-        return stores[:6]
+        venues.sort(key=lambda s: float(s["distance_km"]))
+        return venues[:6]
     except Exception:
         return []
 
 
-async def fetch_osm_stores(
+async def fetch_real_venues(
     location: str,
     category: str,
     user_lat: Optional[float] = None,
     user_lon: Optional[float] = None,
     used_gps: bool = False,
 ) -> Dict[str, Any]:
-    """Resolve user coords and discover real nearby OpenStreetMap venues by category."""
+    """Discover real physical venues near user coordinates. Never fabricates fake businesses."""
     coord_key = (
         f"{user_lat:.3f},{user_lon:.3f}"
         if user_lat is not None and user_lon is not None
@@ -561,7 +567,7 @@ async def fetch_osm_stores(
     )
     cache_key = f"{coord_key}:{category}:{'gps' if used_gps else 'txt'}"
     now = time.monotonic()
-    cached = _STORE_CACHE.get(cache_key)
+    cached = _VENUE_CACHE.get(cache_key)
     if cached and cached[0] > now:
         return cached[1]
 
@@ -582,18 +588,20 @@ async def fetch_osm_stores(
             else:
                 geo = await geocode_location(client, location)
                 if geo is None:
-                    fallback = default_venues_for_category(
-                        category, location, user_lat, user_lon, used_gps
-                    )
-                    _STORE_CACHE[cache_key] = (now + 60.0, fallback)
-                    return fallback
+                    return {
+                        "resolved_location": location,
+                        "user_lat": 0.0,
+                        "user_lon": 0.0,
+                        "location_source": "Location Unresolved (Geocoder unavailable)",
+                        "venues": [],
+                    }
                 origin_lat, origin_lon, resolved_label = geo
 
-            # Primary: Geoapify Places v2 (fast, global, category-accurate)
             geo_places = await fetch_geoapify_places(
                 client, origin_lat, origin_lon, category, resolved_label, used_gps
             )
-            if len(geo_places) >= 3:
+            if geo_places:
+                routed = await enrich_road_routing(client, origin_lat, origin_lon, geo_places)
                 payload = {
                     "resolved_location": resolved_label,
                     "user_lat": origin_lat,
@@ -603,9 +611,9 @@ async def fetch_osm_stores(
                         if used_gps
                         else "Geoapify Places Live (OSM)"
                     ),
-                    "stores": geo_places,
+                    "venues": routed,
                 }
-                _STORE_CACHE[cache_key] = (now + 600.0, payload)
+                _VENUE_CACHE[cache_key] = (now + 600.0, payload)
                 return payload
 
             delta_lat = radius_deg
@@ -665,7 +673,7 @@ async def fetch_osm_stores(
                 _nominatim_pois_seq(), _overpass_pois()
             )
 
-            stores: List[Dict[str, Any]] = []
+            venues: List[Dict[str, Any]] = []
             seen_names = set()
 
             for el in overpass_elements:
@@ -681,7 +689,7 @@ async def fetch_osm_stores(
                 if lat is None or lon is None:
                     continue
                 slat, slon = float(lat), float(lon)
-                dist = max(0.2, haversine_km(origin_lat, origin_lon, slat, slon))
+                dist = round(max(0.2, haversine_km(origin_lat, origin_lon, slat, slon)), 1)
                 if dist > max_dist_km:
                     continue
                 seen_names.add(norm)
@@ -690,10 +698,10 @@ async def fetch_osm_stores(
                     tags.get("addr:suburb") or tags.get("addr:city"),
                 ]
                 addr = ", ".join(str(p) for p in addr_parts if p) or resolved_label
-                stores.append(
+                venues.append(
                     {
                         "name": name,
-                        "address": addr,
+                        "address": addr[:68],
                         "shop_type": str(
                             tags.get("shop")
                             or tags.get("amenity")
@@ -701,9 +709,11 @@ async def fetch_osm_stores(
                             or tags.get("aeroway")
                             or category
                         ),
+                        "availability_note": "Verified OSM venue · call ahead for shelf price/stock",
                         "distance": f"{dist:.1f} km",
                         "distance_km": dist,
                         "eta_mins": estimate_eta_mins(dist),
+                        "distance_mode": "straight_line_estimate",
                         "lat": slat,
                         "lon": slon,
                         "maps_url": maps_directions_url(
@@ -731,18 +741,20 @@ async def fetch_osm_stores(
                         continue
                     slat = float(item["lat"])
                     slon = float(item["lon"])
-                    dist = max(0.2, haversine_km(origin_lat, origin_lon, slat, slon))
+                    dist = round(max(0.2, haversine_km(origin_lat, origin_lon, slat, slon)), 1)
                     if dist > max_dist_km:
                         continue
                     seen_names.add(norm)
-                    stores.append(
+                    venues.append(
                         {
                             "name": name,
                             "address": format_osm_address(item, resolved_label),
                             "shop_type": osm_type or term,
+                            "availability_note": "Verified OSM venue · call ahead for shelf price/stock",
                             "distance": f"{dist:.1f} km",
                             "distance_km": dist,
                             "eta_mins": estimate_eta_mins(dist),
+                            "distance_mode": "straight_line_estimate",
                             "lat": slat,
                             "lon": slon,
                             "maps_url": maps_directions_url(
@@ -754,15 +766,8 @@ async def fetch_osm_stores(
                         }
                     )
 
-            if not stores:
-                fallback = default_venues_for_category(
-                    category, resolved_label, origin_lat, origin_lon, used_gps
-                )
-                _STORE_CACHE[cache_key] = (now + 90.0, fallback)
-                return fallback
-
-            stores.sort(key=lambda s: float(s["distance_km"]))
-
+            venues.sort(key=lambda s: float(s["distance_km"]))
+            top_venues = await enrich_road_routing(client, origin_lat, origin_lon, venues[:6])
             payload = {
                 "resolved_location": resolved_label,
                 "user_lat": origin_lat,
@@ -772,24 +777,26 @@ async def fetch_osm_stores(
                     if used_gps
                     else "OpenStreetMap Live (Nominatim)"
                 ),
-                "stores": stores[:6],
+                "venues": top_venues,
             }
-            _STORE_CACHE[cache_key] = (now + 600.0, payload)
+            _VENUE_CACHE[cache_key] = (now + 600.0, payload)
             return payload
-    except Exception:
-        fallback = default_venues_for_category(
-            category, location, user_lat, user_lon, used_gps
-        )
-        _STORE_CACHE[cache_key] = (now + 60.0, fallback)
-        return fallback
+    except Exception as exc:
+        logger.warning("Venue discovery failed: %s", exc)
+        return {
+            "resolved_location": location,
+            "user_lat": user_lat or 0.0,
+            "user_lon": user_lon or 0.0,
+            "location_source": "Venue Provider Temporarily Unavailable",
+            "venues": [],
+        }
 
 
-async def fetch_live_fx_rates() -> Dict[str, float]:
-    """Fetch live USD exchange rates with 30-minute in-memory cache."""
+async def fetch_live_fx_rates() -> Tuple[Dict[str, float], Literal["live", "fallback"]]:
     global _FX_CACHE
     now = time.monotonic()
-    if _FX_CACHE[0] > now:
-        return _FX_CACHE[1]
+    if _FX_CACHE[0] > now and _FX_CACHE[2] == "live":
+        return (_FX_CACHE[1], "live")
 
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(5.0, connect=3.0)) as client:
@@ -798,14 +805,15 @@ async def fetch_live_fx_rates() -> Dict[str, float]:
             rates = resp.json().get("rates") or {}
             merged = {
                 "USD": 1.0,
-                "NGN": float(rates.get("NGN") or DEFAULT_FX_RATES_FROM_USD["NGN"]),
-                "EUR": float(rates.get("EUR") or DEFAULT_FX_RATES_FROM_USD["EUR"]),
-                "GBP": float(rates.get("GBP") or DEFAULT_FX_RATES_FROM_USD["GBP"]),
+                "NGN": float(rates.get("NGN") or FALLBACK_FX_RATES_FROM_USD["NGN"]),
+                "EUR": float(rates.get("EUR") or FALLBACK_FX_RATES_FROM_USD["EUR"]),
+                "GBP": float(rates.get("GBP") or FALLBACK_FX_RATES_FROM_USD["GBP"]),
             }
-            _FX_CACHE = (now + 1800.0, merged)
-            return merged
-    except Exception:
-        return _FX_CACHE[1]
+            _FX_CACHE = (now + 1800.0, merged, "live")
+            return (merged, "live")
+    except Exception as exc:
+        logger.warning("Live FX lookup failed, using fallback rates: %s", exc)
+        return (_FX_CACHE[1], "fallback")
 
 
 def clean_retail_query(query: str) -> str:
@@ -828,7 +836,6 @@ def token_match_score(title: str, tokens: List[str]) -> int:
 
 
 async def fetch_jiji_listings(query: str, category: str) -> List[Dict[str, Any]]:
-    """Fetch live Nigerian retail listings from Jiji.ng for product categories."""
     if not CATEGORY_CONFIG.get(category, {}).get("use_jiji", True):
         return []
 
@@ -843,7 +850,6 @@ async def fetch_jiji_listings(query: str, category: str) -> List[Dict[str, Any]]
         r"\b(\d+\s?(?:l|ml|gb|tb|inch|in|kg)|4k)\b", " ", clean_q, flags=re.I
     )
     broad_q = re.sub(r"\s+", " ", broad_q).strip()
-
     queries_to_try = [clean_q]
     if broad_q and broad_q.lower() != clean_q.lower():
         queries_to_try.append(broad_q)
@@ -875,12 +881,14 @@ async def fetch_jiji_listings(query: str, category: str) -> List[Dict[str, Any]]
 
     tokens = [t.lower() for t in re.findall(r"[a-zA-Z0-9]+", clean_q) if len(t) >= 2]
     want_carton = "carton" in clean_q.lower() or "pack" in clean_q.lower()
+    want_used = any(u in clean_q.lower() for u in ("used", "uk used", "refurb"))
 
     candidates: List[Dict[str, Any]] = []
     for ad in raw_ads:
         title = str(ad.get("title") or "").strip()
         val = (ad.get("price_obj") or {}).get("value")
-        if not title or not val:
+        url_path = str(ad.get("url") or "").strip()
+        if not title or not val or not url_path:
             continue
         price_ngn = float(val)
         if price_ngn <= 0:
@@ -918,15 +926,24 @@ async def fetch_jiji_listings(query: str, category: str) -> List[Dict[str, Any]]
         if "milk" in clean_q.lower() and "baby" in tl and "baby" not in clean_q.lower():
             continue
 
+        is_used = any(u in tl for u in ("used", "preowned", "uk used", "refurb"))
+        if is_used and not want_used:
+            continue
+
+        full_url = validate_external_url("https://jiji.ng" + url_path)
+        if not full_url:
+            continue
+
         score = token_match_score(title, tokens)
         candidates.append(
             {
                 "title": title,
                 "price_ngn": price_ngn,
-                "location": str(ad.get("region_name") or "Nigeria"),
-                "url": "https://jiji.ng" + str(ad.get("url") or ""),
+                "condition": "Used / Pre-owned" if is_used else "Listed",
+                "merchant": f"Jiji Seller ({ad.get('region_name') or 'Nigeria'})",
+                "url": full_url,
                 "score": score,
-                "source": "Jiji Nigeria Live",
+                "source": "Jiji Nigeria",
             }
         )
 
@@ -965,7 +982,6 @@ def infer_gl_for_location(location: str, currency: CurrencyCode) -> str:
 async def fetch_serper_snippets(
     query: str, location: str, currency: CurrencyCode, category: str
 ) -> List[Dict[str, str]]:
-    """Query Serper.dev Shopping + Organic Search concurrently."""
     api_key = os.getenv("SERPER_API_KEY", "").strip()
     if not api_key:
         return []
@@ -1012,32 +1028,41 @@ async def fetch_serper_snippets(
 
     snippets: List[Dict[str, str]] = []
     for item in (shop_data.get("shopping") or [])[:8]:
+        link = validate_external_url(str(item.get("link") or ""))
+        if not link:
+            continue
         snippets.append(
             {
                 "kind": "shopping",
                 "title": str(item.get("title", "")),
                 "price": str(item.get("price", "")),
                 "source": str(item.get("source", "")),
-                "link": str(item.get("link", "")),
+                "link": link,
             }
         )
     for item in (search_data.get("shopping") or [])[:4]:
+        link = validate_external_url(str(item.get("link") or ""))
+        if not link:
+            continue
         snippets.append(
             {
                 "kind": "shopping",
                 "title": str(item.get("title", "")),
                 "price": str(item.get("price", "")),
                 "source": str(item.get("source", "")),
-                "link": str(item.get("link", "")),
+                "link": link,
             }
         )
     for item in (search_data.get("organic") or [])[:7]:
+        link = validate_external_url(str(item.get("link") or ""))
+        if not link:
+            continue
         snippets.append(
             {
                 "kind": "organic",
                 "title": str(item.get("title", "")),
                 "snippet": str(item.get("snippet", "")),
-                "link": str(item.get("link", "")),
+                "link": link,
             }
         )
     return snippets
@@ -1055,240 +1080,207 @@ def round_price(amount: float, currency: CurrencyCode) -> float:
     return float(round(amount, 2))
 
 
-def infer_catalog_baseline(query: str, category: str) -> Tuple[str, float, str]:
-    """Category-aware canonical name and USD baseline used only when live feeds miss."""
-    q = query.strip()
-    ql = q.lower()
-
-    if category == "flights":
-        return (clean_retail_query(q).title() or "Regional Flight Ticket", 95.0, "11% below airline avg")
-    if category == "hotels":
-        return (clean_retail_query(q).title() or "Hotel Room (Per Night)", 82.0, "13% below booking avg")
-    if category == "lounge":
-        return (clean_retail_query(q).title() or "Lounge Table / Cocktail", 28.0, "10% below district avg")
-    if category == "restaurants":
-        return (clean_retail_query(q).title() or "Restaurant Main Course", 16.0, "12% below local avg")
-    if category == "snacks":
-        return (clean_retail_query(q).title() or "Snack Pack", 3.5, "15% below local avg")
-    if category == "drinks":
-        if "peak" in ql and "milk" in ql:
-            return ("Peak Full Cream Evaporated / UHT Milk (1L)", 2.15, "14% below regional avg")
-        return (clean_retail_query(q).title() or "Cold Beverage", 2.8, "12% below local avg")
-    if category == "food":
-        return (clean_retail_query(q).title() or "Prepared Meal", 9.5, "11% below local avg")
-    if category == "boutiques":
-        return (clean_retail_query(q).title() or "Boutique Apparel", 48.0, "14% below retail avg")
-    if "iphone 16 pro" in ql:
-        return ("Apple iPhone 16 Pro (256GB)", 989.0, "9% below regional avg")
-    if "samsung" in ql and ("tv" in ql or "55" in ql or "4k" in ql):
-        return ('Samsung 55" Crystal UHD 4K Smart TV', 465.0, "16% below regional avg")
-
-    digest = int(hashlib.sha256(ql.encode("utf-8")).hexdigest()[:8], 16)
-    base_usd = 18.0 + (digest % 220)
-    clean_name = clean_retail_query(q).title() or q.title()
-    pct = 7 + (digest % 11)
-    return (clean_name, float(base_usd), f"{pct}% below regional avg")
+def record_real_observation(
+    query: str, currency: CurrencyCode, price: Optional[float], checked_at: str
+) -> List[PriceObservationPoint]:
+    """Record genuine timestamped price observation; never generates synthetic history."""
+    key = (clean_retail_query(query).lower(), currency)
+    if price is not None and price > 0:
+        history = _PRICE_OBSERVATIONS[key]
+        if not history or history[-1]["price"] != price or len(history) < 2:
+            history.append({"timestamp": checked_at, "price": price})
+            if len(history) > 30:
+                del history[0]
+    return [
+        PriceObservationPoint(timestamp=p["timestamp"], price=float(p["price"]))
+        for p in _PRICE_OBSERVATIONS.get(key, [])
+    ]
 
 
-def build_live_or_fallback_response(
+def build_honest_listings_response(
     query: str,
     category: str,
     currency: CurrencyCode,
-    store_bundle: Dict[str, Any],
+    venue_bundle: Dict[str, Any],
     fx_rates: Dict[str, float],
+    fx_source: Literal["live", "fallback"],
     jiji_listings: List[Dict[str, Any]],
     serper_snippets: List[Dict[str, str]],
+    checked_at: str,
 ) -> SearchResponse:
-    canonical_name, base_usd, delta_str = infer_catalog_baseline(query, category)
+    """Build grounded response strictly from real listings; returns unavailable price if none exist."""
     symbol = CURRENCY_SYMBOLS[currency]
-    ngn_per_usd = fx_rates.get("NGN", DEFAULT_FX_RATES_FROM_USD["NGN"])
-    rate_from_usd = fx_rates.get(currency, DEFAULT_FX_RATES_FROM_USD[currency])
+    ngn_per_usd = fx_rates.get("NGN", FALLBACK_FX_RATES_FROM_USD["NGN"])
+    rate_from_usd = fx_rates.get(currency, FALLBACK_FX_RATES_FROM_USD[currency])
+    cat_label = CATEGORY_CONFIG.get(category, {}).get("label", "Retail")
 
-    raw_stores: List[Dict[str, Any]] = store_bundle["stores"]
-    live_listings_out: List[LiveListing] = []
-    price_source = "Regional Market Index + Live FX"
+    listings: List[MarketListing] = []
+    seen_urls = set()
+    price_source = "No Live Price Data Found"
 
-    # Parse numeric Serper shopping/search hints
-    serper_prices: List[Tuple[float, Dict[str, str]]] = []
+    # 1. Extract explicit priced hits from Serper snippets (must have valid URL + explicit currency)
     for snip in serper_snippets:
+        url = validate_external_url(snip.get("link", ""))
+        if not url or url in seen_urls:
+            continue
         raw_text = f"{snip.get('price', '')} {snip.get('snippet', '')}"
-        for m in re.finditer(r"([₦$€£]|NGN|USD|EUR|GBP)\s*([\d,]+(?:\.\d{1,2})?)", raw_text):
-            cur_tok, num_str = m.group(1), m.group(2)
-            try:
-                val = float(num_str.replace(",", ""))
-            except ValueError:
-                continue
-            if val <= 0:
-                continue
-            # Convert into target currency
-            src_cur = (
-                "NGN" if cur_tok in ("₦", "NGN")
-                else "USD" if cur_tok in ("$", "USD")
-                else "EUR" if cur_tok in ("€", "EUR")
-                else "GBP"
-            )
-            src_rate = fx_rates.get(src_cur, DEFAULT_FX_RATES_FROM_USD[src_cur])
-            converted = (val / src_rate) * rate_from_usd
-            serper_prices.append((converted, snip))
-
-    if serper_prices:
-        serper_prices.sort(key=lambda x: x[0])
-        base_local = serper_prices[0][0]
-        price_source = f"Google Search / Shopping ({len(serper_prices)} hits)"
-        for conv_val, snip in serper_prices[:4]:
-            live_listings_out.append(
-                LiveListing(
-                    title=str(snip.get("title") or canonical_name),
-                    price=round_price(conv_val, currency),
-                    currency_symbol=symbol,
-                    location=str(snip.get("source") or "Web Listing"),
-                    url=str(snip.get("link") or f"https://www.google.com/search?q={query}"),
-                    source="Google Shopping" if snip.get("kind") == "shopping" else "Google Search",
-                )
-            )
-    elif jiji_listings:
-        ngn_prices = [float(item["price_ngn"]) for item in jiji_listings]
-        low_anchor_ngn = ngn_prices[0]
-        med_ngn = statistics.median(ngn_prices)
-        if med_ngn > low_anchor_ngn and len(ngn_prices) >= 3:
-            pct_below = max(4, min(28, int(round(((med_ngn - low_anchor_ngn) / med_ngn) * 100))))
-            delta_str = f"{pct_below}% below market median"
-
-        base_local = (
-            low_anchor_ngn
-            if currency == "NGN"
-            else (low_anchor_ngn / ngn_per_usd) * rate_from_usd
+        match = re.search(r"([₦$€£]|NGN|USD|EUR|GBP)\s*([\d,]+(?:\.\d{1,2})?)", raw_text)
+        if not match:
+            continue
+        cur_tok, num_str = match.group(1), match.group(2)
+        try:
+            val = float(num_str.replace(",", ""))
+        except ValueError:
+            continue
+        if val <= 0:
+            continue
+        src_cur = (
+            "NGN" if cur_tok in ("₦", "NGN")
+            else "USD" if cur_tok in ("$", "USD")
+            else "EUR" if cur_tok in ("€", "EUR")
+            else "GBP"
         )
-        price_source = f"Live Retail Listings ({len(jiji_listings)} verified)"
-        for item in jiji_listings[:4]:
+        src_rate = fx_rates.get(src_cur, FALLBACK_FX_RATES_FROM_USD[src_cur])
+        converted = round_price((val / src_rate) * rate_from_usd, currency)
+        seen_urls.add(url)
+        title = str(snip.get("title") or query).strip()
+        tl = title.lower()
+        cond = "Used / Refurbished" if any(u in tl for u in ("used", "preowned", "refurb")) else "Listed"
+        listings.append(
+            MarketListing(
+                title=title,
+                merchant=str(snip.get("source") or urlparse(url).netloc),
+                condition=cond,
+                price=converted,
+                currency_symbol=symbol,
+                url=url,
+                source="Google Shopping" if snip.get("kind") == "shopping" else "Google Search",
+                checked_at=checked_at,
+            )
+        )
+
+    # 2. Fallback to Jiji live listings only if Serper yielded no priced listings
+    if not listings and jiji_listings:
+        for item in jiji_listings[:6]:
+            url = validate_external_url(str(item.get("url") or ""))
+            if not url or url in seen_urls:
+                continue
+            seen_urls.add(url)
             item_ngn = float(item["price_ngn"])
             converted = (
-                item_ngn
+                round_price(item_ngn, currency)
                 if currency == "NGN"
                 else round_price((item_ngn / ngn_per_usd) * rate_from_usd, currency)
             )
-            live_listings_out.append(
-                LiveListing(
+            listings.append(
+                MarketListing(
                     title=str(item["title"]),
-                    price=round_price(converted, currency),
+                    merchant=str(item["merchant"]),
+                    condition=str(item.get("condition") or "Listed"),
+                    price=converted,
                     currency_symbol=symbol,
-                    location=str(item["location"]),
-                    url=str(item["url"]),
+                    url=url,
                     source=str(item["source"]),
+                    checked_at=checked_at,
                 )
             )
-    else:
-        base_local = base_usd * rate_from_usd
 
-    multipliers = [1.0, 1.04, 1.075, 1.12, 1.16, 1.2]
-    stock_labels = CATEGORY_CONFIG.get(category, CATEGORY_CONFIG["stores"])["statuses"]
+    listings.sort(key=lambda x: x.price)
+    listings = listings[:6]
 
-    store_models: List[StoreResult] = []
-    for idx, st in enumerate(raw_stores[:6]):
-        if serper_prices and idx < len(serper_prices):
-            raw_price = serper_prices[idx][0]
-        elif jiji_listings and idx < len(jiji_listings) and len(jiji_listings) >= 3:
-            item_ngn = float(jiji_listings[idx]["price_ngn"])
-            raw_price = (
-                item_ngn
-                if currency == "NGN"
-                else (item_ngn / ngn_per_usd) * rate_from_usd
-            )
+    if listings:
+        prices = [l.price for l in listings]
+        best_price: Optional[float] = prices[0]
+        median_price: Optional[float] = round_price(statistics.median(prices), currency)
+        high_price: Optional[float] = prices[-1]
+        price_verified = True
+        price_source = f"{listings[0].source} ({len(listings)} verified URLs)"
+        if median_price and median_price > best_price:
+            pct = int(round(((median_price - best_price) / median_price) * 100))
+            price_delta_note = f"{pct}% below median of {len(listings)} listings"
         else:
-            raw_price = base_local * multipliers[idx % len(multipliers)]
+            price_delta_note = f"Based on {len(listings)} live listing(s)"
+    else:
+        best_price = None
+        median_price = None
+        high_price = None
+        price_verified = False
+        price_delta_note = None
 
-        store_models.append(
-            StoreResult(
-                name=str(st["name"]),
-                address=str(st["address"]),
-                shop_type=str(st["shop_type"]),
-                stock_status=stock_labels[idx % len(stock_labels)],
-                price=round_price(raw_price, currency),
-                distance=str(st["distance"]),
-                eta_mins=int(st["eta_mins"]),
-                lat=float(st["lat"]),
-                lon=float(st["lon"]),
-                maps_url=str(st["maps_url"]),
-            )
-        )
-
-    store_models.sort(key=lambda s: s.price)
-    best_price = store_models[0].price if store_models else round_price(base_local, currency)
-
-    trend_factors = [1.06, 1.055, 1.04, 1.045, 1.025, 1.015, 1.0]
-    trend_7d = [round_price(best_price * f, currency) for f in trend_factors]
+    observations = record_real_observation(query, currency, best_price, checked_at)
+    venues = [VenueResult(**v) for v in venue_bundle["venues"]]
 
     return SearchResponse(
-        product_name=canonical_name,
-        category=CATEGORY_CONFIG.get(category, {}).get("label", "Retail"),
+        product_name=clean_retail_query(query).title() or query.strip(),
+        category=cat_label,
+        price_verified=price_verified,
         best_price=best_price,
+        median_price=median_price,
+        high_price=high_price,
         currency_symbol=symbol,
-        regional_avg_delta=delta_str,
-        resolved_location=str(store_bundle["resolved_location"]),
-        user_lat=float(store_bundle["user_lat"]),
-        user_lon=float(store_bundle["user_lon"]),
-        location_source=str(store_bundle["location_source"]),
+        price_delta_note=price_delta_note,
+        resolved_location=str(venue_bundle["resolved_location"]),
+        user_lat=float(venue_bundle["user_lat"]),
+        user_lon=float(venue_bundle["user_lon"]),
+        location_source=str(venue_bundle["location_source"]),
         price_source=price_source,
+        fx_source=fx_source,
         live_fx_rate=round(rate_from_usd, 4),
-        stores=store_models,
-        live_listings=live_listings_out,
-        trend_7d=trend_7d,
+        checked_at=checked_at,
+        venues=venues,
+        listings=listings,
+        observations=observations,
     )
 
 
-async def synthesize_with_gemini(
+async def extract_verified_listings_with_gemini(
     query: str,
     category: str,
     currency: CurrencyCode,
-    store_bundle: Dict[str, Any],
+    venue_bundle: Dict[str, Any],
     fx_rates: Dict[str, float],
+    fx_source: Literal["live", "fallback"],
     jiji_listings: List[Dict[str, Any]],
     serper_snippets: List[Dict[str, str]],
+    checked_at: str,
 ) -> Optional[SearchResponse]:
-    """Use Gemini structured JSON output to synthesize real prices across all 10 categories."""
+    """Use Gemini strictly to extract & validate real listings from snippets; never invents prices or trends."""
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
-    if not api_key:
+    if not api_key or (not serper_snippets and not jiji_listings):
         return None
 
     symbol = CURRENCY_SYMBOLS[currency]
     cat_label = CATEGORY_CONFIG.get(category, {}).get("label", "Retail")
-    raw_stores = store_bundle["stores"]
-    use_jiji = not serper_snippets and bool(jiji_listings)
 
     prompt = (
-        f"You are Pryzz, a precision real-time price & local venue oracle.\n"
+        f"You are a strict price extraction validator for Pryzz.\n"
         f"Category: {cat_label} ({category})\n"
         f"User query: {query}\n"
-        f"Location: {store_bundle['resolved_location']}\n"
-        f"Target currency: {currency} (symbol: {symbol})\n"
+        f"Target currency: {currency} ({symbol})\n"
         f"Live FX rates (from 1 USD): {json.dumps(fx_rates)}\n\n"
-        f"Nearby verified OpenStreetMap venues (you MUST preserve exact name, address, shop_type, lat, lon, eta_mins, distance, maps_url):\n"
-        f"{json.dumps(raw_stores[:6], ensure_ascii=False)}\n\n"
-        f"Live Google Shopping & Web Search snippets:\n"
+        f"Raw search snippets (each has a 'link' URL):\n"
         f"{json.dumps(serper_snippets, ensure_ascii=False)}\n\n"
-        + (
-            f"Secondary regional listings:\n{json.dumps(jiji_listings[:4], ensure_ascii=False)}\n\n"
-            if use_jiji
-            else ""
-        )
-        + "Rules:\n"
-        "- Extract REAL, accurate figures from the live Google Shopping & Web Search snippets (converting currencies using the provided Live FX rates if snippets are in USD/NGN/EUR/GBP).\n"
-        "- Match the category accurately: for flights give real route ticket fares; for hotels give per-night room rates; for restaurants/food/snacks/drinks/lounge give realistic local menu/item prices; for tech/boutiques/stores give brand-new exact-SKU retail prices (excluding used/accessories unless asked).\n"
-        f"- Output numeric prices ONLY in {currency} ({symbol}) for price, best_price, and trend_7d.\n"
-        "- Sort stores ascending by price so stores[0] is cheapest, and set best_price = stores[0].price.\n"
-        "- Populate live_listings (up to 4) from the actual Google Shopping/Search items you used (real title, numeric price, source merchant as location, real link as url).\n"
-        "- Provide exactly 7 numbers in trend_7d ending at best_price.\n\n"
+        "STRICT RULES:\n"
+        "- Extract ONLY real listings explicitly present in the snippets above that have a valid 'link' URL and an explicit numeric price.\n"
+        "- NEVER invent, estimate, or extrapolate a price if none appears in the snippet.\n"
+        "- Reject accessories (cases, chargers, cables, screen protectors), wrong model generations, or mismatched specs.\n"
+        "- Label condition honestly ('New', 'Used / Refurbished', or 'Listed'). Exclude used/refurbished items unless the user asked for used.\n"
+        f"- Convert extracted prices into {currency} ({symbol}) using the Live FX rates above.\n"
+        "- Sort listings ascending by price (cheapest first).\n"
+        "- If NO snippet contains a valid matching price, return an empty listings array [].\n\n"
         "Return ONLY valid JSON matching:\n"
         "{\n"
-        '  "product_name": "Canonical item / route / venue offering",\n'
-        '  "best_price": 1700000,\n'
-        f'  "currency_symbol": "{symbol}",\n'
-        '  "regional_avg_delta": "8% below regional avg",\n'
-        '  "stores": [{"name":"...","address":"...","shop_type":"...","stock_status":"...","price":1700000,"distance":"1.8 km","eta_mins":7,"lat":4.8,"lon":7.0,"maps_url":"..."}],\n'
-        '  "live_listings": [{"title":"...","price":1700000,"currency_symbol":"'
-        + symbol
-        + '","location":"Merchant","url":"https://...","source":"Google Shopping"}],\n'
-        '  "trend_7d": [1740000, 1735000, 1730000, 1720000, 1715000, 1705000, 1700000]\n'
+        '  "product_name": "Canonical product or offering name",\n'
+        '  "listings": [\n'
+        "    {\n"
+        '      "title": "Exact listing title",\n'
+        '      "merchant": "Merchant / website name",\n'
+        '      "condition": "New",\n'
+        '      "price": 1700000,\n'
+        '      "url": "https://...",\n'
+        '      "source": "Google Shopping"\n'
+        "    }\n"
+        "  ]\n"
         "}\n"
     )
 
@@ -1299,79 +1291,88 @@ async def synthesize_with_gemini(
             contents=prompt,
             config=types.GenerateContentConfig(
                 response_mime_type="application/json",
-                temperature=0.15,
+                temperature=0.05,
             ),
         )
         return response.text or ""
 
     try:
-        raw_json = await asyncio.wait_for(asyncio.to_thread(_call_sync), timeout=15.0)
+        raw_json = await asyncio.wait_for(asyncio.to_thread(_call_sync), timeout=14.0)
         parsed = json.loads(raw_json)
+        allowed_urls = {
+            validate_external_url(s.get("link", "")) for s in serper_snippets
+        }
+        allowed_urls.discard(None)
 
-        # Re-anchor store coordinates & maps_url to verified OSM stores to prevent hallucination
-        osm_by_name = {str(s["name"]).lower(): s for s in raw_stores}
-        stores: List[StoreResult] = []
-        for idx, s in enumerate(parsed.get("stores", [])):
-            sname = str(s.get("name") or "")
-            ref = osm_by_name.get(sname.lower()) or (
-                raw_stores[idx] if idx < len(raw_stores) else None
-            )
-            if ref:
-                s["lat"] = float(ref["lat"])
-                s["lon"] = float(ref["lon"])
-                s["maps_url"] = str(ref["maps_url"])
-                s["distance"] = str(ref["distance"])
-                s["eta_mins"] = int(ref["eta_mins"])
-                s["address"] = str(ref["address"])
-            stores.append(StoreResult(**s))
-
-        if not stores:
-            return None
-        stores.sort(key=lambda s: s.price)
-        best_price = stores[0].price
-        trend_7d = [float(x) for x in parsed.get("trend_7d", [])]
-        if len(trend_7d) != 7:
-            trend_7d = [
-                round_price(best_price * f, currency)
-                for f in [1.06, 1.05, 1.04, 1.03, 1.02, 1.01, 1.0]
-            ]
-
-        parsed_listings: List[LiveListing] = []
-        for item in (parsed.get("live_listings") or [])[:4]:
+        validated_listings: List[MarketListing] = []
+        seen_urls = set()
+        for item in parsed.get("listings") or []:
+            url = validate_external_url(str(item.get("url") or ""))
+            # Reject any URL not actually present in our fetched snippets
+            if not url or url not in allowed_urls or url in seen_urls:
+                continue
             try:
-                parsed_listings.append(
-                    LiveListing(
-                        title=str(item.get("title") or ""),
-                        price=float(item.get("price") or 0),
-                        currency_symbol=symbol,
-                        location=str(item.get("location") or "Verified Source"),
-                        url=str(item.get("url") or f"https://www.google.com/search?q={query}"),
-                        source=str(item.get("source") or "Google Search"),
-                    )
+                price_val = float(item.get("price") or 0)
+            except (TypeError, ValueError):
+                continue
+            if price_val <= 0:
+                continue
+            seen_urls.add(url)
+            validated_listings.append(
+                MarketListing(
+                    title=str(item.get("title") or query).strip(),
+                    merchant=str(item.get("merchant") or urlparse(url).netloc).strip(),
+                    condition=str(item.get("condition") or "Listed").strip(),
+                    price=round_price(price_val, currency),
+                    currency_symbol=symbol,
+                    url=url,
+                    source=str(item.get("source") or "Google Search").strip(),
+                    checked_at=checked_at,
                 )
-            except Exception:
-                pass
+            )
 
-        rate_from_usd = fx_rates.get(currency, DEFAULT_FX_RATES_FROM_USD[currency])
+        if not validated_listings:
+            return None
+
+        validated_listings.sort(key=lambda x: x.price)
+        validated_listings = validated_listings[:6]
+        prices = [l.price for l in validated_listings]
+        best_price = prices[0]
+        median_price = round_price(statistics.median(prices), currency)
+        high_price = prices[-1]
+        if median_price > best_price:
+            pct = int(round(((median_price - best_price) / median_price) * 100))
+            delta_note = f"{pct}% below median of {len(validated_listings)} listings"
+        else:
+            delta_note = f"Based on {len(validated_listings)} live listing(s)"
+
+        rate_from_usd = fx_rates.get(currency, FALLBACK_FX_RATES_FROM_USD[currency])
+        observations = record_real_observation(query, currency, best_price, checked_at)
+        venues = [VenueResult(**v) for v in venue_bundle["venues"]]
+
         return SearchResponse(
-            product_name=str(parsed.get("product_name") or query),
+            product_name=str(parsed.get("product_name") or clean_retail_query(query).title()),
             category=cat_label,
+            price_verified=True,
             best_price=best_price,
+            median_price=median_price,
+            high_price=high_price,
             currency_symbol=symbol,
-            regional_avg_delta=str(parsed.get("regional_avg_delta") or "Below regional avg"),
-            resolved_location=str(store_bundle["resolved_location"]),
-            user_lat=float(store_bundle["user_lat"]),
-            user_lon=float(store_bundle["user_lon"]),
-            location_source=str(store_bundle["location_source"]),
-            price_source="Google Search + Gemini AI (Serper)"
-            if serper_snippets
-            else "Gemini AI + Live Retail",
+            price_delta_note=delta_note,
+            resolved_location=str(venue_bundle["resolved_location"]),
+            user_lat=float(venue_bundle["user_lat"]),
+            user_lon=float(venue_bundle["user_lon"]),
+            location_source=str(venue_bundle["location_source"]),
+            price_source=f"Google Search + Gemini Extractor ({len(validated_listings)} verified URLs)",
+            fx_source=fx_source,
             live_fx_rate=round(rate_from_usd, 4),
-            stores=stores,
-            live_listings=parsed_listings,
-            trend_7d=trend_7d,
+            checked_at=checked_at,
+            venues=venues,
+            listings=validated_listings,
+            observations=observations,
         )
-    except Exception:
+    except Exception as exc:
+        logger.warning("Gemini extraction skipped/failed: %s", exc)
         return None
 
 
@@ -1381,7 +1382,10 @@ async def health() -> Dict[str, str]:
 
 
 @app.post("/api/reverse-geocode", response_model=ReverseGeocodeResponse)
-async def reverse_geocode(req: ReverseGeocodeRequest) -> ReverseGeocodeResponse:
+async def reverse_geocode(
+    req: ReverseGeocodeRequest, request: Request
+) -> ReverseGeocodeResponse:
+    _check_rate_limit(request)
     geoapify_key = os.getenv("GEOAPIFY_API_KEY", "").strip()
     if geoapify_key:
         try:
@@ -1441,11 +1445,13 @@ async def reverse_geocode(req: ReverseGeocodeRequest) -> ReverseGeocodeResponse:
 
 
 @app.post("/api/search", response_model=SearchResponse)
-async def search_prices(req: SearchRequest) -> SearchResponse:
+async def search_prices(req: SearchRequest, request: Request) -> SearchResponse:
+    _check_rate_limit(request)
     category = detect_category(req.query)
+    checked_at = datetime.now(timezone.utc).isoformat()
 
-    store_task = asyncio.create_task(
-        fetch_osm_stores(
+    venue_task = asyncio.create_task(
+        fetch_real_venues(
             req.location,
             category,
             user_lat=req.user_lat,
@@ -1459,28 +1465,32 @@ async def search_prices(req: SearchRequest) -> SearchResponse:
         fetch_serper_snippets(req.query, req.location, req.currency, category)
     )
 
-    store_bundle, fx_rates, jiji_listings, serper_snippets = await asyncio.gather(
-        store_task, fx_task, jiji_task, serper_task
+    venue_bundle, (fx_rates, fx_source), jiji_listings, serper_snippets = (
+        await asyncio.gather(venue_task, fx_task, jiji_task, serper_task)
     )
 
-    gemini_result = await synthesize_with_gemini(
+    gemini_result = await extract_verified_listings_with_gemini(
         req.query,
         category,
         req.currency,
-        store_bundle,
+        venue_bundle,
         fx_rates,
+        fx_source,
         jiji_listings,
         serper_snippets,
+        checked_at,
     )
     if gemini_result is not None:
         return gemini_result
 
-    return build_live_or_fallback_response(
+    return build_honest_listings_response(
         req.query,
         category,
         req.currency,
-        store_bundle,
+        venue_bundle,
         fx_rates,
+        fx_source,
         jiji_listings,
         serper_snippets,
+        checked_at,
     )

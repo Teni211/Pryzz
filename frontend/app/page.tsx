@@ -17,22 +17,16 @@ import {
 } from "framer-motion";
 import {
   ArrowRight,
-  ArrowUpRight,
   Check,
   ChevronDown,
-  Clock,
   Coffee,
-  Copy,
   Cookie,
-  ExternalLink,
   Hotel,
   Loader2,
   LocateFixed,
-  Map as MapIcon,
   MapPin,
   Martini,
   Moon,
-  Navigation,
   Plane,
   Radio,
   Search,
@@ -46,50 +40,16 @@ import {
   Utensils,
   Zap,
 } from "lucide-react";
-import TouristClock from "@/components/TouristClock";
 import LocalRecommendations from "@/components/LocalRecommendations";
-
-type CurrencyCode = "NGN" | "USD" | "EUR" | "GBP";
-type ThemeMode = "dark" | "light";
-
-interface LiveListing {
-  title: string;
-  price: number;
-  currency_symbol: string;
-  location: string;
-  url: string;
-  source: string;
-}
-
-interface StoreResult {
-  name: string;
-  address: string;
-  shop_type: string;
-  stock_status: string;
-  price: number;
-  distance: string;
-  eta_mins: number;
-  lat: number;
-  lon: number;
-  maps_url: string;
-}
-
-interface SearchResponse {
-  product_name: string;
-  category: string;
-  best_price: number;
-  currency_symbol: string;
-  regional_avg_delta: string;
-  resolved_location: string;
-  user_lat: number;
-  user_lon: number;
-  location_source: string;
-  price_source: string;
-  live_fx_rate: number;
-  stores: StoreResult[];
-  live_listings: LiveListing[];
-  trend_7d: number[];
-}
+import PriceChartCard from "@/components/PriceChartCard";
+import SearchResultsCard from "@/components/SearchResultsCard";
+import TouristClock from "@/components/TouristClock";
+import {
+  CurrencyCode,
+  formatPrice,
+  SearchResponse,
+  ThemeMode,
+} from "@/lib/types";
 
 const CURRENCIES: { code: CurrencyCode; symbol: string }[] = [
   { code: "NGN", symbol: "₦" },
@@ -125,18 +85,11 @@ const EXPLORE_CATEGORIES = [
   { id: "lounge", label: "Lounge", query: "VIP lounge cocktails & grill", icon: Martini },
 ];
 
-const BASE_TREND_BY_CURRENCY: Record<CurrencyCode, number[]> = {
-  NGN: [1580000, 1565000, 1540000, 1550000, 1510000, 1480000, 1450000],
-  USD: [1020, 1010, 995, 1005, 980, 965, 949],
-  EUR: [940, 930, 915, 920, 900, 885, 875],
-  GBP: [805, 795, 785, 790, 770, 760, 749],
-};
-
 const NAV_LINKS = [
   { label: "Live Search", shortLabel: "Search", href: "#live-search" },
-  { label: "Store Radar", shortLabel: "Radar", href: "#store-radar" },
-  { label: "Price Trends", shortLabel: "Trends", href: "#price-trends" },
-  { label: "Smart Savings", shortLabel: "Savings", href: "#savings" },
+  { label: "Nearby Places", shortLabel: "Places", href: "#store-radar" },
+  { label: "Price History", shortLabel: "History", href: "#price-trends" },
+  { label: "Price Spread", shortLabel: "Spread", href: "#savings" },
 ];
 
 const EASE_OUT = [0.22, 1, 0.36, 1] as const;
@@ -182,26 +135,6 @@ function getApiBase(): string {
   return "http://localhost:8000";
 }
 
-function buildOsmEmbedUrl(lat: number, lon: number): string {
-  const dLat = 0.012;
-  const dLon = 0.018;
-  const bbox = `${(lon - dLon).toFixed(5)},${(lat - dLat).toFixed(5)},${(lon + dLon).toFixed(5)},${(lat + dLat).toFixed(5)}`;
-  return `https://www.openstreetmap.org/export/embed.html?bbox=${bbox}&layer=mapnik&marker=${lat.toFixed(6)},${lon.toFixed(6)}`;
-}
-
-function formatPrice(
-  value: number,
-  symbol: string,
-  currency: CurrencyCode
-): string {
-  const hasDecimals = currency !== "NGN" && value < 100;
-  const formatted = new Intl.NumberFormat("en-US", {
-    minimumFractionDigits: hasDecimals ? 2 : 0,
-    maximumFractionDigits: hasDecimals ? 2 : 0,
-  }).format(value);
-  return `${symbol}${formatted}`;
-}
-
 export default function PryzzPage() {
   const mounted = useSyncExternalStore(
     subscribeNoop,
@@ -213,14 +146,11 @@ export default function PryzzPage() {
     getThemeSnapshot,
     getServerThemeSnapshot
   );
+
   const [currency, setCurrency] = useState<CurrencyCode>("NGN");
   const [location, setLocation] = useState<string>("GRA, Port Harcourt");
-  const [customLocation, setCustomLocation] = useState<string>(
-    "GRA, Port Harcourt"
-  );
-  const [gpsCoords, setGpsCoords] = useState<{ lat: number; lon: number } | null>(
-    null
-  );
+  const [customLocation, setCustomLocation] = useState<string>("GRA, Port Harcourt");
+  const [gpsCoords, setGpsCoords] = useState<{ lat: number; lon: number } | null>(null);
   const [locatingGps, setLocatingGps] = useState<boolean>(false);
   const [gpsError, setGpsError] = useState<string | null>(null);
   const [locationOpen, setLocationOpen] = useState<boolean>(false);
@@ -232,17 +162,11 @@ export default function PryzzPage() {
   const [result, setResult] = useState<SearchResponse | null>(null);
   const [latencyMs, setLatencyMs] = useState<number | null>(null);
 
-  const [copiedQuote, setCopiedQuote] = useState<boolean>(false);
-  const [hoveredDayIdx, setHoveredDayIdx] = useState<number | null>(null);
-  const [showMap, setShowMap] = useState<boolean>(false);
-  const [selectedStoreIdx, setSelectedStoreIdx] = useState<number>(0);
-
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const resultsRef = useRef<HTMLElement | null>(null);
   const requestIdRef = useRef<number>(0);
   const manualLocationChosenRef = useRef<boolean>(false);
 
-  // Scroll choreography
   const { scrollY, scrollYProgress } = useScroll();
   const smoothProgress = useSpring(scrollYProgress, {
     stiffness: 240,
@@ -258,17 +182,14 @@ export default function PryzzPage() {
     try {
       localStorage.setItem("pryzz-theme", next);
     } catch {
-      // Storage disabled; ignore
+      // Storage disabled
     }
     window.dispatchEvent(new Event("pryzz-theme-change"));
   };
 
   useEffect(() => {
     function handleOutsideClick(e: MouseEvent) {
-      if (
-        popoverRef.current &&
-        !popoverRef.current.contains(e.target as Node)
-      ) {
+      if (popoverRef.current && !popoverRef.current.contains(e.target as Node)) {
         setLocationOpen(false);
       }
     }
@@ -276,7 +197,6 @@ export default function PryzzPage() {
     return () => document.removeEventListener("mousedown", handleOutsideClick);
   }, []);
 
-  // Auto-detect GPS ASAP on mount without overwriting manual selection
   useEffect(() => {
     if (typeof navigator === "undefined" || !navigator.geolocation) return;
 
@@ -284,10 +204,7 @@ export default function PryzzPage() {
     navigator.geolocation.getCurrentPosition(
       async (pos) => {
         if (cancelled || manualLocationChosenRef.current) return;
-        const coords = {
-          lat: pos.coords.latitude,
-          lon: pos.coords.longitude,
-        };
+        const coords = { lat: pos.coords.latitude, lon: pos.coords.longitude };
         setGpsCoords(coords);
 
         let resolvedLabel = `${coords.lat.toFixed(4)}, ${coords.lon.toFixed(4)}`;
@@ -302,7 +219,7 @@ export default function PryzzPage() {
             if (data.location) resolvedLabel = data.location;
           }
         } catch {
-          // Keep coordinate label if reverse geocode is slow
+          // Keep coordinate label
         }
 
         if (!cancelled && !manualLocationChosenRef.current) {
@@ -310,9 +227,7 @@ export default function PryzzPage() {
           setCustomLocation(resolvedLabel);
         }
       },
-      () => {
-        // Permission denied or unavailable; keep default location silently
-      },
+      () => {},
       { enableHighAccuracy: false, timeout: 6000, maximumAge: 120000 }
     );
 
@@ -354,7 +269,7 @@ export default function PryzzPage() {
         });
 
         if (!res.ok) {
-          throw new Error(`Price engine returned HTTP ${res.status}`);
+          throw new Error(`Price service returned HTTP ${res.status}`);
         }
 
         const data: SearchResponse = await res.json();
@@ -363,8 +278,6 @@ export default function PryzzPage() {
         if (reqId === requestIdRef.current) {
           setResult(data);
           setLatencyMs(elapsed);
-          setHoveredDayIdx(null);
-          setSelectedStoreIdx(0);
           if (scrollToResult && typeof window !== "undefined") {
             setTimeout(() => {
               resultsRef.current?.scrollIntoView({
@@ -378,8 +291,8 @@ export default function PryzzPage() {
         if (reqId === requestIdRef.current) {
           setError(
             err instanceof Error
-              ? `${err.message} — ensure the Pryzz backend service is active on port 8000.`
-              : "Could not reach the Pryzz price engine on port 8000."
+              ? `${err.message} — ensure the Pryzz backend service is active.`
+              : "Could not reach the Pryzz backend service."
           );
         }
       } finally {
@@ -419,7 +332,7 @@ export default function PryzzPage() {
             if (data.location) resolvedLabel = data.location;
           }
         } catch {
-          // Keep coordinate label if reverse geocode fails
+          // Keep coordinates
         }
 
         setLocation(resolvedLabel);
@@ -488,106 +401,29 @@ export default function PryzzPage() {
     }
   };
 
-  const handleCopyQuote = async () => {
-    if (!result || result.stores.length === 0) return;
-    const best = result.stores[0];
-    const text = `Pryzz Verified Quote — ${result.product_name}: ${formatPrice(
-      result.best_price,
-      result.currency_symbol,
-      currency
-    )} at ${best.name} (${best.distance} from ${location}) • ${best.maps_url}`;
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopiedQuote(true);
-      setTimeout(() => setCopiedQuote(false), 2000);
-    } catch {
-      // Clipboard blocked; ignore silently
-    }
-  };
-
   const activeCurrencySymbol =
     CURRENCIES.find((c) => c.code === currency)?.symbol ?? "₦";
 
-  const sparklineData = useMemo(() => {
-    const values =
-      result?.trend_7d && result.trend_7d.length >= 2
-        ? result.trend_7d
-        : BASE_TREND_BY_CURRENCY[currency];
-
-    const width = 460;
-    const height = 136;
-    const padX = 14;
-    const padY = 18;
-    const min = Math.min(...values);
-    const max = Math.max(...values);
-    const span = max - min || 1;
-
-    const points = values.map((val, idx) => {
-      const x = padX + (idx / (values.length - 1)) * (width - padX * 2);
-      const y = height - padY - ((val - min) / span) * (height - padY * 2);
-      return { x, y, val, day: `Day ${idx + 1}` };
-    });
-
-    const linePath = points
-      .map(
-        (p, idx) =>
-          `${idx === 0 ? "M" : "L"} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`
-      )
-      .join(" ");
-
-    const areaPath = `${linePath} L ${points[points.length - 1].x.toFixed(
-      1
-    )} ${height} L ${points[0].x.toFixed(1)} ${height} Z`;
-
-    const firstVal = values[0];
-    const lastVal = values[values.length - 1];
-    const pctDelta = ((lastVal - firstVal) / (firstVal || 1)) * 100;
-
-    return {
-      width,
-      height,
-      points,
-      linePath,
-      areaPath,
-      min,
-      max,
-      lastVal,
-      pctDelta,
-      symbol: result?.currency_symbol ?? activeCurrencySymbol,
-    };
-  }, [result, currency, activeCurrencySymbol]);
-
-  const savingsMetrics = useMemo(() => {
-    if (!result || result.stores.length < 2) {
-      return {
-        hasLive: false,
-        spreadText:
-          currency === "NGN"
-            ? "₦24,500"
-            : currency === "USD"
-              ? "$18.40"
-              : currency === "EUR"
-                ? "€16.90"
-                : "£14.50",
-        bestStore: "Cheapest Local Store",
-        highestStore: "Highest Nearby Store",
-        pctSaved: "14.2%",
-      };
+  const spreadMetrics = useMemo(() => {
+    if (
+      !result ||
+      !result.price_verified ||
+      result.best_price === null ||
+      result.high_price === null ||
+      result.listings.length < 2
+    ) {
+      return null;
     }
-
-    const cheapest = result.stores[0];
-    const priciest = result.stores[result.stores.length - 1];
-    const spread = Math.max(0, priciest.price - cheapest.price);
+    const spread = Math.max(0, result.high_price - result.best_price);
     const pct =
-      priciest.price > 0
-        ? ((spread / priciest.price) * 100).toFixed(1)
+      result.high_price > 0
+        ? ((spread / result.high_price) * 100).toFixed(1)
         : "0.0";
-
     return {
-      hasLive: true,
       spreadText: formatPrice(spread, result.currency_symbol, currency),
-      bestStore: cheapest.name,
-      highestStore: priciest.name,
+      lowestMerchant: result.listings[0]?.merchant ?? "Lowest Listing",
+      highestMerchant:
+        result.listings[result.listings.length - 1]?.merchant ?? "Highest Listing",
       pctSaved: `${pct}%`,
     };
   }, [result, currency]);
@@ -599,27 +435,19 @@ export default function PryzzPage() {
     "bg-white border border-slate-900/[0.07] shadow-[0_10px_30px_rgba(15,23,42,0.05)] dark:bg-[#0A0A0B] dark:border-transparent dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.15)]";
 
   const accentText = "text-[#4D7C0F] dark:text-[#CCFF00]";
-  const inspectedPoint =
-    hoveredDayIdx !== null
-      ? sparklineData.points[hoveredDayIdx]
-      : sparklineData.points[sparklineData.points.length - 1];
 
   if (!mounted) {
-    return (
-      <div className="min-h-dvh bg-[#F7F8FA] dark:bg-[#000000]" />
-    );
+    return <div className="min-h-dvh bg-[#F7F8FA] dark:bg-[#000000]" />;
   }
 
   return (
     <div className="relative min-h-dvh bg-[#F7F8FA] text-[#0B0D12] transition-colors duration-300 dark:bg-[#000000] dark:text-white">
-      {/* Top Scroll Progress Indicator */}
       <motion.div
         aria-hidden="true"
         style={{ scaleX: smoothProgress }}
         className="fixed inset-x-0 top-0 z-50 h-[2.5px] origin-left bg-[#CCFF00]"
       />
 
-      {/* Ambient Diffused Hero Lighting (parallax scroll depth) */}
       <motion.div
         aria-hidden="true"
         style={{ y: glowY, opacity: glowOpacity }}
@@ -641,10 +469,9 @@ export default function PryzzPage() {
         />
       </motion.div>
 
-      {/* 1. Responsive Global Navigation Bar */}
+      {/* 1. Navigation */}
       <header className="sticky top-0 z-40 w-full border-b border-slate-900/[0.06] bg-[#F7F8FA]/85 backdrop-blur-xl transition-colors duration-300 dark:border-white/[0.07] dark:bg-[#000000]/80">
         <nav className="mx-auto flex w-full max-w-6xl items-center justify-between gap-2 px-3 pb-2.5 pt-[max(0.75rem,env(safe-area-inset-top))] sm:px-6 sm:py-3">
-          {/* Left: Pryzz Brand */}
           <a
             href="#live-search"
             className="flex min-h-[44px] items-center gap-2 rounded-full px-2 py-1 transition-opacity hover:opacity-90"
@@ -655,7 +482,6 @@ export default function PryzzPage() {
             </span>
           </a>
 
-          {/* Center: Desktop Frosted Nav Pill */}
           <div
             className={`hidden lg:flex items-center gap-1 rounded-full px-2 py-1.5 text-xs font-medium text-slate-600 dark:text-white/75 ${glassSurface}`}
           >
@@ -670,7 +496,6 @@ export default function PryzzPage() {
             ))}
           </div>
 
-          {/* Right: Theme Toggle + Currency Switcher */}
           <div className="flex items-center gap-2">
             <motion.button
               type="button"
@@ -746,7 +571,6 @@ export default function PryzzPage() {
         </nav>
       </header>
 
-      {/* Mobile / Tablet Quick-Jump Bar (non-sticky so header stays slim) */}
       <div className="relative z-20 mx-auto mt-3 flex max-w-6xl justify-center px-3 lg:hidden">
         <div
           className={`flex max-w-full items-center gap-1 overflow-x-auto rounded-full px-2 py-1 text-[11px] font-medium text-slate-600 dark:text-white/75 ${glassSurface}`}
@@ -764,9 +588,8 @@ export default function PryzzPage() {
       </div>
 
       <main className="relative z-10 mx-auto max-w-6xl px-4 pt-8 pb-[max(5rem,env(safe-area-inset-bottom))] sm:px-6 sm:pt-14">
-        {/* 2. Hero Section & Interactive Search Capsule */}
+        {/* 2. Hero & Search */}
         <section id="live-search" className="scroll-mt-32">
-          {/* 4 Floating Glass Micro-Cards */}
           <motion.div
             initial={{ opacity: 0, y: 12 }}
             animate={{ opacity: 1, y: 0 }}
@@ -778,10 +601,10 @@ export default function PryzzPage() {
             >
               <div className="flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-wider text-slate-500 dark:text-white/55 sm:text-[11px]">
                 <TrendingDown className={`h-3.5 w-3.5 ${accentText}`} />
-                <span>Trend Analytics</span>
+                <span>Price Delta</span>
               </div>
               <p className="mt-1.5 truncate font-mono text-xs font-semibold">
-                {result?.regional_avg_delta ?? "-14.2% Regional Avg"}
+                {result?.price_delta_note ?? "Run search to compare"}
               </p>
             </div>
 
@@ -793,12 +616,10 @@ export default function PryzzPage() {
                   <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[#CCFF00] opacity-75" />
                   <span className="relative inline-flex h-2 w-2 rounded-full bg-[#CCFF00]" />
                 </span>
-                <span>Live Oracle</span>
+                <span>Search Speed</span>
               </div>
               <p className="mt-1.5 truncate font-mono text-xs font-semibold">
-                {latencyMs !== null
-                  ? `Latency: ${latencyMs}ms`
-                  : "Latency: Ready"}
+                {latencyMs !== null ? `Latency: ${latencyMs}ms` : "Ready"}
               </p>
             </div>
 
@@ -807,10 +628,14 @@ export default function PryzzPage() {
             >
               <div className="flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-wider text-slate-500 dark:text-white/55 sm:text-[11px]">
                 <Radio className="h-3.5 w-3.5 text-slate-500 dark:text-white/75" />
-                <span>Retail Matrix</span>
+                <span>FX Status</span>
               </div>
               <p className="mt-1.5 truncate font-mono text-xs font-semibold">
-                Local + Online Sync
+                {result
+                  ? result.fx_source === "live"
+                    ? "Live FX Rates"
+                    : "Fallback FX Rate"
+                  : "Live FX Ready"}
               </p>
             </div>
 
@@ -819,7 +644,7 @@ export default function PryzzPage() {
             >
               <div className="flex items-center gap-1.5 text-[10px] font-medium uppercase tracking-wider text-slate-500 dark:text-white/55 sm:text-[11px]">
                 <MapPin className={`h-3.5 w-3.5 ${accentText}`} />
-                <span>Store Routing</span>
+                <span>Active Area</span>
               </div>
               <p className="mt-1.5 truncate font-mono text-xs font-semibold">
                 {location}
@@ -827,7 +652,6 @@ export default function PryzzPage() {
             </div>
           </motion.div>
 
-          {/* Hero Headline & Subtitle */}
           <motion.div
             initial={{ opacity: 0, y: 14 }}
             animate={{ opacity: 1, y: 0 }}
@@ -844,13 +668,11 @@ export default function PryzzPage() {
             </h1>
 
             <p className="mx-auto mt-5 max-w-2xl text-sm leading-relaxed text-slate-600 dark:text-white/65 sm:mt-6 sm:text-base">
-              Don&apos;t guess. Pryzz scans live retail listings, maps nearby
-              OpenStreetMap stores, and routes you to the lowest price in under
-              20 seconds.
+              Compare verified online retail listings alongside real nearby
+              places, road driving times, and turn-by-turn Google Maps routes.
             </p>
           </motion.div>
 
-          {/* 3 Zero-State Suggestion Chips */}
           <motion.div
             initial={{ opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
@@ -871,7 +693,6 @@ export default function PryzzPage() {
             ))}
           </motion.div>
 
-          {/* Frosted Search Capsule */}
           <motion.div
             initial={{ opacity: 0, y: 12 }}
             animate={{ opacity: 1, y: 0 }}
@@ -882,7 +703,6 @@ export default function PryzzPage() {
               onSubmit={handleFormSubmit}
               className={`relative flex flex-col gap-2 rounded-3xl p-2 sm:flex-row sm:items-center sm:rounded-full ${glassSurface}`}
             >
-              {/* Left: Interactive Location Popover */}
               <div ref={popoverRef} className="relative shrink-0">
                 <button
                   type="button"
@@ -994,19 +814,17 @@ export default function PryzzPage() {
                 </AnimatePresence>
               </div>
 
-              {/* Center: Search Input (16px on mobile to prevent iOS Safari zoom) */}
               <div className="flex min-h-[46px] flex-1 items-center gap-2.5 px-3">
                 <Search className="h-4 w-4 shrink-0 text-slate-400 dark:text-white/40" />
                 <input
                   type="text"
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
-                  placeholder="Search any product (e.g. iPhone 16 Pro)..."
+                  placeholder="Search any product, meal, hotel, flight, or lounge..."
                   className="w-full bg-transparent py-2 text-base text-[#0B0D12] placeholder-slate-400 outline-none dark:text-white dark:placeholder-white/40 sm:text-sm"
                 />
               </div>
 
-              {/* Right: Electric Lime Submit CTA */}
               <motion.button
                 type="submit"
                 whileTap={{ scale: 0.98 }}
@@ -1027,7 +845,6 @@ export default function PryzzPage() {
               </motion.button>
             </form>
 
-            {/* 10-Category Quick Explorer Strip */}
             <div className="mt-4 flex items-center gap-2 overflow-x-auto pb-1 sm:flex-wrap sm:justify-center">
               {EXPLORE_CATEGORIES.map((cat) => {
                 const Icon = cat.icon;
@@ -1057,7 +874,6 @@ export default function PryzzPage() {
             </div>
           </motion.div>
 
-          {/* Error Banner */}
           <AnimatePresence>
             {error && (
               <motion.div
@@ -1072,390 +888,23 @@ export default function PryzzPage() {
             )}
           </AnimatePresence>
 
-          {/* 3. State-Driven Pryzz Result Card */}
           <AnimatePresence mode="wait">
             {result && (
-              <motion.section
-                ref={resultsRef}
-                key={`${result.product_name}-${currency}-${location}`}
-                initial={{ opacity: 0, y: 14 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0, y: 8 }}
-                transition={{ duration: 0.38, ease: EASE_OUT }}
-                className={`mx-auto mt-8 max-w-4xl rounded-3xl p-5 sm:p-8 ${glassSurface}`}
-              >
-                {/* Header */}
-                <div className="flex flex-col justify-between gap-5 border-b border-slate-900/[0.08] pb-6 dark:border-white/[0.08] sm:flex-row sm:items-end">
-                  <div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="inline-flex items-center gap-1.5 rounded-full bg-[#CCFF00] px-3 py-1 font-mono text-[11px] font-bold uppercase tracking-wider text-[#0B0D12] dark:bg-[#CCFF00]/15 dark:text-[#CCFF00]">
-                        <span className="h-1.5 w-1.5 rounded-full bg-[#0B0D12] dark:bg-[#CCFF00]" />
-                        Cheapest Verified
-                      </span>
-                      <span className="font-mono text-xs text-slate-500 dark:text-white/55">
-                        {result.resolved_location || location}
-                        {latencyMs !== null ? ` · ${latencyMs}ms` : ""}
-                      </span>
-                    </div>
-
-                    <div className="mt-2.5 flex flex-wrap items-center gap-2 font-mono text-[11px] text-slate-500 dark:text-white/50">
-                      <span className="rounded-md bg-[#CCFF00]/20 px-2 py-0.5 font-semibold text-[#0B0D12] dark:bg-[#CCFF00]/15 dark:text-[#CCFF00]">
-                        {result.category}
-                      </span>
-                      <span className="rounded-md bg-slate-900/[0.05] px-2 py-0.5 dark:bg-white/[0.06]">
-                        {result.location_source}
-                      </span>
-                      <span className="rounded-md bg-slate-900/[0.05] px-2 py-0.5 dark:bg-white/[0.06]">
-                        {result.price_source}
-                      </span>
-                    </div>
-
-                    <h2 className="mt-3 font-display text-2xl font-bold tracking-tight sm:text-3xl">
-                      {result.product_name}
-                    </h2>
-                  </div>
-
-                  <div className="shrink-0 sm:text-right">
-                    <div className="font-mono text-4xl font-bold tracking-tight sm:text-5xl">
-                      {formatPrice(
-                        result.best_price,
-                        result.currency_symbol,
-                        currency
-                      )}
-                    </div>
-                    <p
-                      className={`mt-1.5 whitespace-nowrap font-mono text-xs font-semibold ${accentText}`}
-                    >
-                      {result.regional_avg_delta}
-                    </p>
-                  </div>
-                </div>
-
-                {/* Mobile Store Cards (< 640px) */}
-                <div className="mt-5 flex flex-col gap-3 sm:hidden">
-                  {result.stores.map((store, idx) => {
-                    const isBest = idx === 0;
-                    return (
-                      <motion.div
-                        key={`mobile-${store.name}-${idx}`}
-                        initial={{ opacity: 0, y: 10 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        transition={{
-                          duration: 0.32,
-                          delay: idx * 0.05,
-                          ease: EASE_OUT,
-                        }}
-                        className={`rounded-2xl p-4 ${
-                          isBest
-                            ? "border border-[#4D7C0F]/30 bg-slate-900/[0.03] dark:border-[#CCFF00]/30 dark:bg-white/[0.04]"
-                            : "bg-slate-900/[0.02] dark:bg-[#0A0A0B]"
-                        }`}
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-2">
-                              <span className="truncate text-sm font-semibold">
-                                {store.name}
-                              </span>
-                              {isBest && (
-                                <span className="shrink-0 rounded-md bg-[#CCFF00] px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase text-[#0B0D12]">
-                                  BEST
-                                </span>
-                              )}
-                            </div>
-                            <div className="mt-1 truncate font-mono text-[11px] text-slate-500 dark:text-white/45">
-                              {store.address}
-                            </div>
-                            <div className="mt-1.5 flex items-center gap-2 font-mono text-xs text-slate-500 dark:text-white/60">
-                              <span>{store.distance}</span>
-                              <span>•</span>
-                              <span className="inline-flex items-center gap-1">
-                                <Clock className="h-3 w-3" />~{store.eta_mins}m
-                              </span>
-                              <span>•</span>
-                              <span
-                                className={
-                                  store.stock_status
-                                    .toLowerCase()
-                                    .includes("low")
-                                    ? "text-amber-600 dark:text-amber-300"
-                                    : "text-emerald-700 dark:text-emerald-300"
-                                }
-                              >
-                                {store.stock_status}
-                              </span>
-                            </div>
-                          </div>
-
-                          <div className="shrink-0 text-right">
-                            <div className="font-mono text-base font-bold">
-                              {formatPrice(
-                                store.price,
-                                result.currency_symbol,
-                                currency
-                              )}
-                            </div>
-                          </div>
-                        </div>
-
-                        <a
-                          href={store.maps_url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="mt-3 flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl bg-slate-900/[0.06] font-mono text-xs font-semibold transition-colors hover:bg-[#CCFF00] hover:text-[#0B0D12] dark:bg-white/[0.08]"
-                        >
-                          <span>Route via Maps</span>
-                          <ArrowUpRight className="h-3.5 w-3.5" />
-                        </a>
-                      </motion.div>
-                    );
-                  })}
-                </div>
-
-                {/* Desktop Store Comparison Matrix (>= 640px) */}
-                <div className="mt-6 hidden overflow-hidden rounded-2xl border border-slate-900/[0.07] bg-slate-50/90 dark:border-transparent dark:bg-[#0A0A0B] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.12)] sm:block">
-                  <div className="grid grid-cols-12 items-center gap-2 border-b border-slate-900/[0.06] px-5 py-3 font-mono text-[11px] uppercase tracking-wider text-slate-500 dark:border-white/[0.06] dark:text-white/45">
-                    <div className="col-span-5">Local Store</div>
-                    <div className="col-span-2">Distance</div>
-                    <div className="col-span-2">Stock</div>
-                    <div className="col-span-2 text-right">Price</div>
-                    <div className="col-span-1 text-right">Route</div>
-                  </div>
-
-                  <div className="divide-y divide-slate-900/[0.05] dark:divide-white/[0.05]">
-                    {result.stores.map((store, idx) => {
-                      const isBest = idx === 0;
-                      return (
-                        <motion.div
-                          key={`${store.name}-${idx}`}
-                          initial={{ opacity: 0, y: 10 }}
-                          animate={{ opacity: 1, y: 0 }}
-                          transition={{
-                            duration: 0.35,
-                            delay: idx * 0.05,
-                            ease: EASE_OUT,
-                          }}
-                          className={`grid grid-cols-12 items-center gap-2 px-5 py-3.5 text-sm transition-colors hover:bg-slate-900/[0.03] dark:hover:bg-white/[0.03] ${
-                            isBest
-                              ? "bg-[#CCFF00]/[0.08] dark:bg-white/[0.02]"
-                              : ""
-                          }`}
-                        >
-                          <div className="col-span-5 flex min-w-0 items-center gap-2.5">
-                            <Store className="h-4 w-4 shrink-0 text-slate-400 dark:text-white/40" />
-                            <div className="min-w-0">
-                              <div className="flex items-center gap-2">
-                                <span className="truncate font-medium">
-                                  {store.name}
-                                </span>
-                                {isBest && (
-                                  <span className="shrink-0 rounded-md bg-[#CCFF00] px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase text-[#0B0D12]">
-                                    BEST
-                                  </span>
-                                )}
-                              </div>
-                              <p className="truncate font-mono text-[11px] text-slate-400 dark:text-white/45">
-                                {store.address}
-                              </p>
-                            </div>
-                          </div>
-
-                          <div className="col-span-2 font-mono text-xs text-slate-600 dark:text-white/65">
-                            <div>{store.distance}</div>
-                            <div className="text-[10px] text-slate-400 dark:text-white/40">
-                              ~{store.eta_mins} min drive
-                            </div>
-                          </div>
-
-                          <div className="col-span-2">
-                            <span
-                              className={`font-mono text-xs ${
-                                store.stock_status.toLowerCase().includes("low")
-                                  ? "text-amber-600 dark:text-amber-300"
-                                  : "text-emerald-700 dark:text-emerald-300"
-                              }`}
-                            >
-                              {store.stock_status}
-                            </span>
-                          </div>
-
-                          <div className="col-span-2 text-right font-mono text-sm font-semibold">
-                            {formatPrice(
-                              store.price,
-                              result.currency_symbol,
-                              currency
-                            )}
-                          </div>
-
-                          <div className="col-span-1 text-right">
-                            <a
-                              href={store.maps_url}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1 rounded-lg bg-slate-900/[0.06] px-2.5 py-1.5 font-mono text-xs font-medium transition-colors hover:bg-[#CCFF00] hover:text-[#0B0D12] dark:bg-white/[0.07]"
-                            >
-                              <span>Go</span>
-                              <ArrowUpRight className="h-3 w-3" />
-                            </a>
-                          </div>
-                        </motion.div>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* Action Bar */}
-                {result.stores[0] && (
-                  <div className="mt-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                    <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
-                      <motion.a
-                        whileTap={{ scale: 0.98 }}
-                        href={result.stores[0].maps_url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-full bg-[#CCFF00] px-6 py-3 font-mono text-xs font-bold uppercase tracking-wide text-[#0B0D12] transition-all hover:brightness-105"
-                      >
-                        <Navigation className="h-4 w-4" />
-                        <span>Navigate to {result.stores[0].name}</span>
-                      </motion.a>
-
-                      <motion.button
-                        type="button"
-                        whileTap={{ scale: 0.98 }}
-                        onClick={() => setShowMap((prev) => !prev)}
-                        className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-full bg-slate-900/[0.06] px-5 py-3 font-mono text-xs font-medium transition-colors hover:bg-slate-900/[0.11] dark:bg-white/[0.07] dark:text-white/90 dark:hover:bg-white/[0.12]"
-                      >
-                        <MapIcon className="h-4 w-4" />
-                        <span>{showMap ? "Hide Live Map" : "Live Store Map"}</span>
-                      </motion.button>
-                    </div>
-
-                    <motion.button
-                      type="button"
-                      whileTap={{ scale: 0.98 }}
-                      onClick={handleCopyQuote}
-                      className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-full bg-slate-900/[0.06] px-5 py-3 font-mono text-xs font-medium transition-colors hover:bg-slate-900/[0.11] dark:bg-white/[0.07] dark:text-white/90 dark:hover:bg-white/[0.12]"
-                    >
-                      {copiedQuote ? (
-                        <>
-                          <Check className={`h-4 w-4 ${accentText}`} />
-                          <span>Quote Copied</span>
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="h-4 w-4" />
-                          <span>Copy Shareable Quote</span>
-                        </>
-                      )}
-                    </motion.button>
-                  </div>
-                )}
-
-                {/* Expandable Live OpenStreetMap Pin Preview */}
-                <AnimatePresence>
-                  {showMap && result.stores[selectedStoreIdx] && (
-                    <motion.div
-                      initial={{ opacity: 0, height: 0 }}
-                      animate={{ opacity: 1, height: "auto" }}
-                      exit={{ opacity: 0, height: 0 }}
-                      transition={{ duration: 0.3, ease: EASE_OUT }}
-                      className="mt-5 overflow-hidden rounded-2xl border border-slate-900/[0.08] bg-slate-100/80 p-3 dark:border-white/[0.08] dark:bg-black/60"
-                    >
-                      <div className="mb-3 flex flex-wrap items-center gap-1.5">
-                        {result.stores.map((st, idx) => (
-                          <button
-                            key={`pin-${st.name}-${idx}`}
-                            type="button"
-                            onClick={() => setSelectedStoreIdx(idx)}
-                            className={`rounded-full px-3 py-1 font-mono text-[11px] font-medium transition-colors ${
-                              selectedStoreIdx === idx
-                                ? "bg-[#CCFF00] font-bold text-[#0B0D12]"
-                                : "bg-slate-900/[0.06] text-slate-700 hover:bg-slate-900/[0.1] dark:bg-white/[0.08] dark:text-white/75"
-                            }`}
-                          >
-                            {st.name} ({st.distance})
-                          </button>
-                        ))}
-                      </div>
-
-                      <div className="overflow-hidden rounded-xl border border-slate-900/[0.08] dark:border-white/[0.08]">
-                        <iframe
-                          title={`Map pin for ${result.stores[selectedStoreIdx].name}`}
-                          src={buildOsmEmbedUrl(
-                            result.stores[selectedStoreIdx].lat,
-                            result.stores[selectedStoreIdx].lon
-                          )}
-                          className="h-64 w-full sm:h-72"
-                          loading="lazy"
-                        />
-                      </div>
-
-                      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-slate-600 dark:text-white/60">
-                        <span>
-                          GPS: {result.stores[selectedStoreIdx].lat.toFixed(5)},{" "}
-                          {result.stores[selectedStoreIdx].lon.toFixed(5)} ·{" "}
-                          {result.stores[selectedStoreIdx].address}
-                        </span>
-                        <a
-                          href={result.stores[selectedStoreIdx].maps_url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className={`inline-flex items-center gap-1 font-semibold underline-offset-2 hover:underline ${accentText}`}
-                        >
-                          <span>Start Turn-by-Turn Navigation</span>
-                          <ArrowUpRight className="h-3 w-3" />
-                        </a>
-                      </div>
-                    </motion.div>
-                  )}
-                </AnimatePresence>
-
-                {/* Verified Live Retail Listings Referenced */}
-                {result.live_listings && result.live_listings.length > 0 && (
-                  <div className="mt-6 border-t border-slate-900/[0.07] pt-5 dark:border-white/[0.07]">
-                    <p className="font-mono text-[11px] uppercase tracking-wider text-slate-500 dark:text-white/45">
-                      Live Market Listings Verified ({result.live_listings.length})
-                    </p>
-                    <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
-                      {result.live_listings.map((item, idx) => (
-                        <a
-                          key={`${item.url}-${idx}`}
-                          href={item.url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="flex items-center justify-between gap-3 rounded-xl border border-slate-900/[0.06] bg-slate-50/80 px-3.5 py-2.5 transition-colors hover:border-[#4D7C0F]/40 dark:border-white/[0.06] dark:bg-black/50 dark:hover:border-[#CCFF00]/40"
-                        >
-                          <div className="min-w-0">
-                            <p className="truncate text-xs font-medium">
-                              {item.title}
-                            </p>
-                            <p className="truncate font-mono text-[10px] text-slate-500 dark:text-white/45">
-                              {item.location} · {item.source}
-                            </p>
-                          </div>
-                          <div className="flex shrink-0 items-center gap-1.5 font-mono text-xs font-bold">
-                            <span>
-                              {formatPrice(
-                                item.price,
-                                item.currency_symbol,
-                                currency
-                              )}
-                            </span>
-                            <ExternalLink className="h-3 w-3 text-slate-400" />
-                          </div>
-                        </a>
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </motion.section>
+              <SearchResultsCard
+                result={result}
+                currency={currency}
+                locationLabel={location}
+                latencyMs={latencyMs}
+                glassSurface={glassSurface}
+                accentText={accentText}
+                resultsRef={resultsRef}
+              />
             )}
           </AnimatePresence>
         </section>
 
-        {/* 4. 3-Module Bento Grid (Consumer & Hackathon-Judge Focused) */}
+        {/* 3. Bento Grid */}
         <section className="mx-auto mt-16 grid max-w-5xl grid-cols-1 gap-5 sm:mt-20 md:grid-cols-2">
-          {/* Bento 1 (Full Width): 01 / Hyperlocal Store Radar */}
           <motion.div
             id="store-radar"
             initial={{ opacity: 0, y: 18 }}
@@ -1469,36 +918,36 @@ export default function PryzzPage() {
                 <p
                   className={`font-mono text-xs font-semibold uppercase tracking-widest ${accentText}`}
                 >
-                  01 / Hyperlocal Store Radar
+                  01 / How Pryzz Works
                 </p>
                 <h2 className="mt-2 font-display text-2xl font-bold tracking-tight sm:text-3xl">
-                  Zero-Paywall Local Store Intelligence
+                  Transparent Venue &amp; Listing Separation
                 </h2>
               </div>
               <span className="rounded-full bg-slate-900/[0.05] px-3.5 py-1.5 font-mono text-xs text-slate-600 dark:bg-white/[0.06] dark:text-white/70">
-                10km Search Radius · {location}
+                Active Area · {location}
               </span>
             </div>
 
             <div className="mt-7 grid grid-cols-1 gap-4 md:grid-cols-3">
               {[
                 {
-                  step: "STEP 01",
-                  title: "Neighborhood Lock",
+                  step: "LAYER 01",
+                  title: "Real Nearby Venues",
                   detail:
-                    "Pinpoints your street or district coordinates instantly without commercial map tracking.",
+                    "Discovers actual businesses via Geoapify & OpenStreetMap with OSRM road driving distance and ETA.",
                 },
                 {
-                  step: "STEP 02",
-                  title: "10km Live Store Sweep",
+                  step: "LAYER 02",
+                  title: "Verified Listing URLs",
                   detail:
-                    "Discovers nearby supermarkets, tech hubs, and malls with exact Haversine distances.",
+                    "Shows only explicit merchant prices with clickable source links, condition tags, and check timestamps.",
                 },
                 {
-                  step: "STEP 03",
-                  title: "Cheapest Verified Route",
+                  step: "LAYER 03",
+                  title: "No Fabricated Numbers",
                   detail:
-                    "Ranks real retail listings side-by-side and builds one-tap turn-by-turn directions.",
+                    "If live listings are unavailable, Pryzz displays an honest unavailable state instead of inventing prices.",
                 },
               ].map((node, idx) => (
                 <motion.div
@@ -1534,149 +983,16 @@ export default function PryzzPage() {
             </div>
           </motion.div>
 
-          {/* Bento 2 (Half Width): 02 / Historical Volatility */}
-          <motion.div
-            id="price-trends"
-            initial={{ opacity: 0, y: 18 }}
-            whileInView={{ opacity: 1, y: 0 }}
-            viewport={{ once: true, amount: 0.2 }}
-            transition={{ duration: 0.42, ease: EASE_OUT }}
-            className={`scroll-mt-32 rounded-3xl p-6 sm:p-8 ${bentoSurface}`}
-          >
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <p
-                  className={`font-mono text-xs font-semibold uppercase tracking-widest ${accentText}`}
-                >
-                  02 / Historical Volatility
-                </p>
-                <h2 className="mt-2 font-display text-2xl font-bold tracking-tight">
-                  7-Day Price Trajectory
-                </h2>
-              </div>
-              <span className="rounded-full bg-[#CCFF00] px-3 py-1 font-mono text-xs font-bold text-[#0B0D12] dark:bg-[#CCFF00]/15 dark:text-[#CCFF00]">
-                {sparklineData.pctDelta <= 0 ? "" : "+"}
-                {sparklineData.pctDelta.toFixed(1)}% 7d
-              </span>
-            </div>
+          <PriceChartCard
+            observations={result?.observations ?? []}
+            productName={result?.product_name ?? null}
+            currency={currency}
+            currencySymbol={result?.currency_symbol ?? activeCurrencySymbol}
+            theme={theme}
+            bentoSurface={bentoSurface}
+            accentText={accentText}
+          />
 
-            <p className="mt-2 text-xs text-slate-600 dark:text-white/60">
-              {result
-                ? `Live trajectory for ${result.product_name} — tap or hover any node.`
-                : "Baseline regional index — search an item to inspect live 7-day movement."}
-            </p>
-
-            {/* Interactive 7-day SVG Sparkline */}
-            <div className="mt-6 rounded-2xl border border-slate-900/[0.06] bg-slate-50/80 p-4 dark:border-transparent dark:bg-black/70 dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]">
-              <div className="mb-2 flex items-center justify-between font-mono text-[11px]">
-                <span className="text-slate-500 dark:text-white/50">
-                  {inspectedPoint.day}
-                </span>
-                <span className="font-bold">
-                  {formatPrice(
-                    inspectedPoint.val,
-                    sparklineData.symbol,
-                    currency
-                  )}
-                </span>
-              </div>
-
-              <svg
-                viewBox={`0 0 ${sparklineData.width} ${sparklineData.height}`}
-                className="h-36 w-full overflow-visible"
-                role="img"
-                aria-label="7-day price sparkline"
-              >
-                <defs>
-                  <linearGradient
-                    id="pryzz-spark-fill"
-                    x1="0"
-                    y1="0"
-                    x2="0"
-                    y2="1"
-                  >
-                    <stop
-                      offset="0%"
-                      stopColor={theme === "dark" ? "#CCFF00" : "#65A30D"}
-                      stopOpacity="0.28"
-                    />
-                    <stop
-                      offset="100%"
-                      stopColor={theme === "dark" ? "#CCFF00" : "#65A30D"}
-                      stopOpacity="0"
-                    />
-                  </linearGradient>
-                </defs>
-
-                <path d={sparklineData.areaPath} fill="url(#pryzz-spark-fill)" />
-
-                <motion.path
-                  key={`${sparklineData.linePath}-${currency}-${theme}`}
-                  d={sparklineData.linePath}
-                  fill="none"
-                  stroke={theme === "dark" ? "#CCFF00" : "#4D7C0F"}
-                  strokeWidth="2.5"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  initial={{ pathLength: 0 }}
-                  animate={{ pathLength: 1 }}
-                  transition={{ duration: 0.75, ease: EASE_OUT }}
-                />
-
-                {sparklineData.points.map((pt, i) => {
-                  const isSelected =
-                    hoveredDayIdx === i ||
-                    (hoveredDayIdx === null &&
-                      i === sparklineData.points.length - 1);
-                  return (
-                    <g
-                      key={i}
-                      onMouseEnter={() => setHoveredDayIdx(i)}
-                      onMouseLeave={() => setHoveredDayIdx(null)}
-                      onClick={() => setHoveredDayIdx(i)}
-                      className="cursor-pointer"
-                    >
-                      <circle cx={pt.x} cy={pt.y} r={14} fill="transparent" />
-                      <circle
-                        cx={pt.x}
-                        cy={pt.y}
-                        r={isSelected ? 5 : 2.8}
-                        fill={
-                          isSelected
-                            ? theme === "dark"
-                              ? "#CCFF00"
-                              : "#4D7C0F"
-                            : theme === "dark"
-                              ? "#ffffff"
-                              : "#475569"
-                        }
-                        fillOpacity={isSelected ? 1 : 0.65}
-                      />
-                    </g>
-                  );
-                })}
-              </svg>
-
-              <div className="mt-3 flex items-center justify-between font-mono text-[11px] text-slate-500 dark:text-white/55">
-                <span>
-                  7d High:{" "}
-                  {formatPrice(sparklineData.max, sparklineData.symbol, currency)}
-                </span>
-                <span>
-                  Current:{" "}
-                  <strong className="text-[#0B0D12] dark:text-white">
-                    {formatPrice(
-                      sparklineData.lastVal,
-                      sparklineData.symbol,
-                      currency
-                    )}
-                  </strong>
-                </span>
-              </div>
-            </div>
-          </motion.div>
-
-          {/* Bento 3 (Half Width): 03 / Instant Savings & Route Guard */}
           <motion.div
             id="savings"
             initial={{ opacity: 0, y: 18 }}
@@ -1691,41 +1007,41 @@ export default function PryzzPage() {
                   <p
                     className={`font-mono text-xs font-semibold uppercase tracking-widest ${accentText}`}
                   >
-                    03 / Instant Savings Guard
+                    03 / Market Price Spread
                   </p>
                   <h2 className="mt-2 font-display text-2xl font-bold tracking-tight">
-                    Arbitrage &amp; Walk-In Edge
+                    Listing Comparison Edge
                   </h2>
                 </div>
                 <ShieldCheck className={`h-5 w-5 shrink-0 ${accentText}`} />
               </div>
 
               <p className="mt-2 text-xs leading-relaxed text-slate-600 dark:text-white/60">
-                {savingsMetrics.hasLive
-                  ? `Choosing ${savingsMetrics.bestStore} over ${savingsMetrics.highestStore} keeps instant cash in your pocket.`
-                  : "Real-time neighborhood spread detection prevents overpaying at convenience markups."}
+                {spreadMetrics
+                  ? `Choosing ${spreadMetrics.lowestMerchant} over ${spreadMetrics.highestMerchant} saves on the exact same search.`
+                  : "Search any item to measure the real price spread across live merchant listings."}
               </p>
 
               <div className="mt-6 rounded-2xl border border-slate-900/[0.06] bg-slate-50/80 p-5 dark:border-transparent dark:bg-black/70 dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]">
                 <div className="flex items-center justify-between">
                   <span className="font-mono text-[11px] uppercase tracking-wider text-slate-500 dark:text-white/50">
-                    {savingsMetrics.hasLive
-                      ? "Verified Trip Savings"
-                      : "Avg. Local Price Spread"}
+                    {spreadMetrics ? "Verified Listing Spread" : "Awaiting Search"}
                   </span>
-                  <span className="inline-flex items-center gap-1 rounded-full bg-[#CCFF00] px-2.5 py-0.5 font-mono text-[11px] font-bold text-[#0B0D12]">
-                    <Zap className="h-3 w-3" />
-                    {savingsMetrics.pctSaved} edge
-                  </span>
+                  {spreadMetrics && (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-[#CCFF00] px-2.5 py-0.5 font-mono text-[11px] font-bold text-[#0B0D12]">
+                      <Zap className="h-3 w-3" />
+                      {spreadMetrics.pctSaved} spread
+                    </span>
+                  )}
                 </div>
 
                 <div className="mt-3 font-mono text-3xl font-bold tracking-tight sm:text-4xl">
-                  {savingsMetrics.spreadText}
+                  {spreadMetrics ? spreadMetrics.spreadText : "—"}
                 </div>
 
                 <p className="mt-2 truncate font-mono text-xs text-slate-500 dark:text-white/55">
-                  {savingsMetrics.hasLive
-                    ? `Best outlet: ${savingsMetrics.bestStore}`
+                  {spreadMetrics
+                    ? `Lowest merchant: ${spreadMetrics.lowestMerchant}`
                     : `Active scan zone: ${location}`}
                 </p>
               </div>
@@ -1748,7 +1064,6 @@ export default function PryzzPage() {
           </motion.div>
         </section>
 
-        {/* 5. Tourist World Clock & Local Recommendations */}
         <TouristClock activeLocation={location} />
         <LocalRecommendations
           activeLocation={location}
