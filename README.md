@@ -4,7 +4,7 @@
 
 **Live Web App:** [https://pryzz.vercel.app](https://pryzz.vercel.app) · **Live API:** [https://pryzz-api.vercel.app](https://pryzz-api.vercel.app)
 
-![Pryzz Home Screen](docs/pryzz-home.jpg)
+![Pryzz Home Screen](docs/pryzz-home.png)
 
 ---
 
@@ -32,26 +32,28 @@ With a single search or category tap, Pryzz:
 
 ```mermaid
 flowchart TD
-    U["User Device (Desktop, iOS, Android)"] -->|GPS / City + Query + Currency| FE["Next.js 16 Frontend (Vercel)"]
-    FE -->|POST /api/search or /api/reverse-geocode| API["FastAPI Oracle Backend (Vercel)"]
+    U["User Device - Desktop, iOS, Android"] -->|"Location, Query, Currency"| FE["Next.js 16 Frontend on Vercel"]
+    FE -->|"POST search and reverse-geocode"| API["FastAPI Backend on Vercel"]
 
-    subgraph Data_Engine ["Concurrent Dual-Pipeline Data Engine"]
-        API -->|Category-filtered POI lookup| GEO["Geoapify Places v2 & Geocoding"]
-        GEO -->|Fallback if needed| OSM["OpenStreetMap (Nominatim / Overpass / Photon)"]
-        API -->|Live web & shopping prices| SERP["Serper.dev (Google Shopping & Search)"]
-        API -->|Regional retail listings| JIJI["Jiji Nigeria API"]
-        API -->|Live USD exchange rates| FX["ExchangeRate-API"]
+    subgraph DataEngine["Concurrent Dual-Pipeline Data Engine"]
+        API -->|"Category POI Lookup"| GEO["Geoapify Places v2 and Geocoding"]
+        GEO -->|"Fallback Venues"| OSM["OpenStreetMap Nominatim and Overpass"]
+        API -->|"Road Distance and ETA"| OSRM["OSRM Driving Route Engine"]
+        API -->|"Live Shopping and Web Prices"| SERP["Serper Google Shopping and Search"]
+        API -->|"Regional Listings Fallback"| JIJI["Jiji Nigeria API"]
+        API -->|"Live USD Exchange Rates"| FX["ExchangeRate-API"]
     end
 
-    GEO --> AI["Gemini 3.5 Flash Lite (Structured JSON Synthesis)"]
-    OSM --> AI
-    SERP --> AI
-    JIJI --> AI
-    FX --> AI
+    GEO --> VAL["Gemini Strict Listing Validator"]
+    OSM --> VAL
+    SERP --> VAL
+    JIJI --> VAL
+    FX --> VAL
+    OSRM --> API
 
-    AI -->|Ranked Venues, Verified Prices, 7-Day Trend| FE
-    FE -->|One-Tap Turn-by-Turn Routing| GMAPS["Google Maps Directions"]
-    FE -->|Interactive Pin Preview| OSM_MAP["OpenStreetMap Live Embed"]
+    VAL -->|"Verified Listings and Real Venues"| FE
+    FE -->|"Turn-by-Turn Directions"| GMAPS["Google Maps"]
+    FE -->|"Interactive Pin Preview"| OSM_MAP["OpenStreetMap Embed"]
 ```
 
 ---
