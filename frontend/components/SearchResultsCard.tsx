@@ -54,8 +54,24 @@ export default function SearchResultsCard({
   resultsRef,
 }: SearchResultsCardProps) {
   const [conditionFilter, setConditionFilter] = useState<string>("All");
+  const [venueSort, setVenueSort] = useState<"nearest" | "price">("nearest");
   const [showMap, setShowMap] = useState<boolean>(false);
   const [selectedVenueIdx, setSelectedVenueIdx] = useState<number>(0);
+
+  const sortedVenues = useMemo(() => {
+    const list = [...result.venues];
+    if (venueSort === "price") {
+      list.sort((a, b) => {
+        const pa = a.estimated_price ?? Number.MAX_SAFE_INTEGER;
+        const pb = b.estimated_price ?? Number.MAX_SAFE_INTEGER;
+        if (pa !== pb) return pa - pb;
+        return a.distance_km - b.distance_km;
+      });
+    } else {
+      list.sort((a, b) => a.distance_km - b.distance_km);
+    }
+    return list;
+  }, [result.venues, venueSort]);
   const [copiedSummary, setCopiedSummary] = useState<boolean>(false);
 
   const conditions = useMemo(() => {
@@ -94,7 +110,7 @@ export default function SearchResultsCard({
     }
   };
 
-  const activeVenue = result.venues[selectedVenueIdx] ?? result.venues[0];
+  const activeVenue = sortedVenues[selectedVenueIdx] ?? sortedVenues[0];
 
   return (
     <motion.section
@@ -252,20 +268,39 @@ export default function SearchResultsCard({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className="font-display text-sm font-bold uppercase tracking-wider">
-              Nearby Physical Places ({result.venues.length})
+              Nearby Physical Places ({sortedVenues.length})
             </h3>
             <p className="text-xs text-slate-500 dark:text-white/55">
-              Real map venues near your location. Shelf prices &amp; stock are
-              not published by local walk-in stores — confirm before visiting.
+              Real map venues with venue-listed prices where available, or
+              regional market estimates (~).
             </p>
           </div>
+
+          {sortedVenues.length > 1 && (
+            <div className="flex items-center gap-1.5">
+              {(["nearest", "price"] as const).map((mode) => (
+                <button
+                  key={mode}
+                  type="button"
+                  onClick={() => setVenueSort(mode)}
+                  className={`rounded-full px-3 py-1 font-mono text-[11px] font-medium transition-colors ${
+                    venueSort === mode
+                      ? "bg-[#CCFF00] font-bold text-[#0B0D12]"
+                      : "bg-slate-900/[0.05] text-slate-600 hover:bg-slate-900/[0.09] dark:bg-white/[0.07] dark:text-white/75"
+                  }`}
+                >
+                  {mode === "nearest" ? "Sort: Nearest" : "Sort: Price"}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
-        {result.venues.length > 0 ? (
+        {sortedVenues.length > 0 ? (
           <>
             {/* Mobile Venue Cards */}
             <div className="mt-3 flex flex-col gap-3 sm:hidden">
-              {result.venues.map((venue, idx) => (
+              {sortedVenues.map((venue, idx) => (
                 <div
                   key={`m-venue-${venue.name}-${idx}`}
                   className="rounded-2xl border border-slate-900/[0.06] bg-slate-50/80 p-4 dark:border-white/[0.06] dark:bg-[#0A0A0B]"
@@ -279,9 +314,29 @@ export default function SearchResultsCard({
                         {venue.address}
                       </p>
                     </div>
-                    <span className="shrink-0 rounded-md bg-slate-900/[0.06] px-2 py-0.5 font-mono text-[10px] uppercase dark:bg-white/[0.08]">
-                      {venue.shop_type}
-                    </span>
+                    <div className="shrink-0 text-right">
+                      {venue.estimated_price !== null ? (
+                        <>
+                          <p className="font-mono text-sm font-bold">
+                            {venue.price_basis === "regional_estimate" ? "~" : ""}
+                            {formatPrice(
+                              venue.estimated_price,
+                              result.currency_symbol,
+                              currency
+                            )}
+                          </p>
+                          <p className="font-mono text-[10px] text-slate-500 dark:text-white/50">
+                            {venue.price_basis === "venue_listed"
+                              ? "Venue listed"
+                              : "Est. regional"}
+                          </p>
+                        </>
+                      ) : (
+                        <span className="font-mono text-[11px] text-slate-400">
+                          No price
+                        </span>
+                      )}
+                    </div>
                   </div>
 
                   <div className="mt-2 flex flex-wrap items-center gap-2 font-mono text-xs text-slate-600 dark:text-white/65">
@@ -312,13 +367,14 @@ export default function SearchResultsCard({
             <div className="mt-3 hidden overflow-hidden rounded-2xl border border-slate-900/[0.07] bg-slate-50/90 dark:border-transparent dark:bg-[#0A0A0B] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.12)] sm:block">
               <div className="grid grid-cols-12 items-center gap-2 border-b border-slate-900/[0.06] px-5 py-3 font-mono text-[11px] uppercase tracking-wider text-slate-500 dark:border-white/[0.06] dark:text-white/45">
                 <div className="col-span-5">Nearby Venue</div>
-                <div className="col-span-3">Road Distance &amp; ETA</div>
-                <div className="col-span-3">Shelf Verification</div>
+                <div className="col-span-2">Distance &amp; ETA</div>
+                <div className="col-span-2">Price Basis</div>
+                <div className="col-span-2 text-right">Price</div>
                 <div className="col-span-1 text-right">Route</div>
               </div>
 
               <div className="divide-y divide-slate-900/[0.05] dark:divide-white/[0.05]">
-                {result.venues.map((venue, idx) => (
+                {sortedVenues.map((venue, idx) => (
                   <div
                     key={`d-venue-${venue.name}-${idx}`}
                     className="grid grid-cols-12 items-center gap-2 px-5 py-3.5 text-sm transition-colors hover:bg-slate-900/[0.03] dark:hover:bg-white/[0.03]"
@@ -333,19 +389,54 @@ export default function SearchResultsCard({
                       </div>
                     </div>
 
-                    <div className="col-span-3 font-mono text-xs text-slate-600 dark:text-white/65">
+                    <div className="col-span-2 font-mono text-xs text-slate-600 dark:text-white/65">
                       <div>
-                        {venue.distance} · ~{venue.eta_mins} min
+                        {venue.distance} · ~{venue.eta_mins}m
                       </div>
                       <div className="text-[10px] text-slate-400 dark:text-white/40">
                         {venue.distance_mode === "road_routing"
-                          ? "OSRM road route"
-                          : "Straight-line estimate"}
+                          ? "Road route"
+                          : "Straight-line"}
                       </div>
                     </div>
 
-                    <div className="col-span-3 font-mono text-[11px] text-slate-500 dark:text-white/55">
-                      {venue.availability_note}
+                    <div className="col-span-2 font-mono text-[11px]">
+                      {venue.price_basis === "venue_listed" && venue.price_url ? (
+                        <a
+                          href={safeExternalHref(venue.price_url)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className={`inline-flex items-center gap-1 font-semibold hover:underline ${accentText}`}
+                        >
+                          <span>Venue listed</span>
+                          <ExternalLink className="h-3 w-3" />
+                        </a>
+                      ) : venue.price_basis === "regional_estimate" ? (
+                        <span className="text-slate-500 dark:text-white/55">
+                          Est. regional
+                        </span>
+                      ) : (
+                        <span className="text-slate-400 dark:text-white/40">
+                          Unavailable
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="col-span-2 text-right font-mono text-sm font-semibold">
+                      {venue.estimated_price !== null ? (
+                        <span>
+                          {venue.price_basis === "regional_estimate" ? "~" : ""}
+                          {formatPrice(
+                            venue.estimated_price,
+                            result.currency_symbol,
+                            currency
+                          )}
+                        </span>
+                      ) : (
+                        <span className="text-xs font-normal text-slate-400">
+                          —
+                        </span>
+                      )}
                     </div>
 
                     <div className="col-span-1 text-right">
@@ -431,7 +522,7 @@ export default function SearchResultsCard({
             className="mt-5 overflow-hidden rounded-2xl border border-slate-900/[0.08] bg-slate-100/80 p-3 dark:border-white/[0.08] dark:bg-black/60"
           >
             <div className="mb-3 flex flex-wrap items-center gap-1.5">
-              {result.venues.map((v, idx) => (
+              {sortedVenues.map((v, idx) => (
                 <button
                   key={`pin-${v.name}-${idx}`}
                   type="button"

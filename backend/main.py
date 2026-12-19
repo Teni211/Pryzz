@@ -213,6 +213,9 @@ class VenueResult(BaseModel):
     address: str
     shop_type: str
     availability_note: str
+    estimated_price: Optional[float] = None
+    price_basis: Literal["venue_listed", "regional_estimate", "unavailable"] = "unavailable"
+    price_url: Optional[str] = None
     distance: str
     distance_km: float
     eta_mins: int
@@ -323,24 +326,265 @@ def estimate_eta_mins(dist_km: float) -> int:
 
 
 def detect_category(query: str) -> str:
-    ql = query.lower()
-    if any(k in ql for k in ("flight", "airline", "airfare", "plane ticket", "boarding", "fly ")):
+    ql = f" {query.lower()} "
+    if any(
+        k in ql
+        for k in (
+            "flight",
+            "airline",
+            "airfare",
+            "plane ticket",
+            "air ticket",
+            "round trip",
+            "one way",
+            "boarding",
+            " fly ",
+            "air peace",
+            "ibom air",
+            "arik",
+            "dana air",
+            "british airways",
+        )
+    ):
         return "flights"
-    if any(k in ql for k in ("hotel", "resort", "suite", "suites", "lodging", "airbnb", "motel", "room per night", "stay ")):
+    if any(
+        k in ql
+        for k in (
+            "hotel",
+            "resort",
+            "suite",
+            "suites",
+            "lodging",
+            "airbnb",
+            "motel",
+            "guest house",
+            "guesthouse",
+            "hostel",
+            "shortlet",
+            "short let",
+            "room per night",
+            " stay ",
+        )
+    ):
         return "hotels"
-    if any(k in ql for k in ("lounge", "nightclub", "rooftop", "shisha", "hookah", "cocktail", "pub ", "bar ")):
+    if any(
+        k in ql
+        for k in (
+            "lounge",
+            "nightclub",
+            "rooftop",
+            "shisha",
+            "hookah",
+            "cocktail",
+            " pub ",
+            " bar ",
+            "nightlife",
+            "karaoke",
+            "hangout",
+        )
+    ):
         return "lounge"
-    if any(k in ql for k in ("restaurant", "eatery", "bistro", "dining", "brunch", "dinner", "buffet")):
+    if any(
+        k in ql
+        for k in (
+            "restaurant",
+            "eatery",
+            "bistro",
+            "dining",
+            "brunch",
+            "dinner",
+            "lunch",
+            "breakfast",
+            "buffet",
+            "bukka",
+            "buka",
+            "canteen",
+            "steakhouse",
+            "diner",
+        )
+    ):
         return "restaurants"
-    if any(k in ql for k in ("snack", "biscuit", "chips", "pringles", "pastry", "meat pie", "shawarma", "donut", "cake", "popcorn", "chocolate", "cookie")):
+    if any(
+        k in ql
+        for k in (
+            "snack",
+            "biscuit",
+            "chips",
+            "pringles",
+            "pastry",
+            "pastries",
+            "meat pie",
+            "meatpie",
+            "sausage roll",
+            "puff puff",
+            "chin chin",
+            "shawarma",
+            "donut",
+            "doughnut",
+            "cake",
+            "popcorn",
+            "chocolate",
+            "cookie",
+            "cracker",
+            "cashew",
+            "groundnut",
+            "gala",
+        )
+    ):
         return "snacks"
-    if any(k in ql for k in ("drink", "water", "soda", "coke", "pepsi", "fanta", "juice", "beer", "wine", "milk", "coffee", "tea", "smoothie", "energy drink", "hennessy", "champagne")):
+    if any(
+        k in ql
+        for k in (
+            "drink",
+            "water",
+            "soda",
+            "coke",
+            "coca cola",
+            "pepsi",
+            "fanta",
+            "sprite",
+            "malt",
+            "malta",
+            "juice",
+            "beer",
+            "wine",
+            "milk",
+            "yoghurt",
+            "yogurt",
+            "coffee",
+            "latte",
+            " tea ",
+            "smoothie",
+            "zobo",
+            "chapman",
+            "energy drink",
+            "red bull",
+            "hennessy",
+            "whiskey",
+            "champagne",
+            "vodka",
+            "liquor",
+        )
+    ):
         return "drinks"
-    if any(k in ql for k in ("food", "jollof", "rice", "chicken", "pizza", "burger", "suya", "pasta", "meal", "grocer")):
+    if any(
+        k in ql
+        for k in (
+            "food",
+            "jollof",
+            "fried rice",
+            "rice",
+            "beans",
+            "garri",
+            "semo",
+            "amala",
+            "egusi",
+            "bole",
+            "boli",
+            "chicken",
+            "turkey",
+            "fish",
+            "catfish",
+            "croaker",
+            "pizza",
+            "burger",
+            "suya",
+            "pasta",
+            "spaghetti",
+            "noodles",
+            "indomie",
+            "bread",
+            "eggs",
+            "yam",
+            "plantain",
+            "meal",
+            "grocer",
+            "cooking oil",
+        )
+    ):
         return "food"
-    if any(k in ql for k in ("boutique", "fashion", "dress", "sneaker", "shoe", "clothing", "shirt", "jean", "handbag", "perfume", "cologne", "apparel", "outfit")):
+    if any(
+        k in ql
+        for k in (
+            "boutique",
+            "fashion",
+            "dress",
+            "gown",
+            "sneaker",
+            "shoe",
+            "heels",
+            "sandals",
+            "slides",
+            "clothing",
+            "clothes",
+            "shirt",
+            "polo",
+            "jean",
+            "trouser",
+            "suit",
+            "handbag",
+            "perfume",
+            "cologne",
+            "fragrance",
+            "jewelry",
+            "sunglasses",
+            "apparel",
+            "outfit",
+            "ankara",
+            "kaftan",
+            "agbada",
+        )
+    ):
         return "boutiques"
-    if any(k in ql for k in ("iphone", "samsung", "phone", "tv", "television", "laptop", "macbook", "ps5", "playstation", "xbox", "airpods", "ipad", "tablet", "camera", "monitor", "speaker", "headphone", "gadget", "watch", "tech")):
+    if any(
+        k in ql
+        for k in (
+            "iphone",
+            "samsung",
+            "tecno",
+            "infinix",
+            "xiaomi",
+            "redmi",
+            "pixel",
+            "phone",
+            "smartphone",
+            " tv ",
+            "television",
+            "smart tv",
+            "laptop",
+            "macbook",
+            "hp ",
+            "dell",
+            "lenovo",
+            "asus",
+            "ps5",
+            "ps4",
+            "playstation",
+            "xbox",
+            "nintendo",
+            "airpods",
+            "earbuds",
+            "ipad",
+            "tablet",
+            "camera",
+            "monitor",
+            "speaker",
+            "jbl",
+            "headphone",
+            "gadget",
+            "power bank",
+            "powerbank",
+            "router",
+            "starlink",
+            "inverter",
+            "smartwatch",
+            "apple watch",
+            "printer",
+            "ssd",
+            "watch",
+            "tech",
+        )
+    ):
         return "tech"
     return "stores"
 
@@ -817,13 +1061,57 @@ async def fetch_live_fx_rates() -> Tuple[Dict[str, float], Literal["live", "fall
 
 
 def clean_retail_query(query: str) -> str:
+    # Strip trailing location prepositions ("near GRA", "in Lekki", "around Ikeja")
     cleaned = re.sub(
-        r"\b(cheapest|best|lowest|price|prices|cost|near me|around me|find me)\b",
+        r"\b(?:near|around|within)\s+[A-Za-z0-9\s,.-]{2,35}$",
         " ",
         query,
         flags=re.IGNORECASE,
     )
+    # Strip price cap phrases ("under 500000", "below $1000")
+    cleaned = re.sub(
+        r"\b(?:under|below|less than|max)\s+[₦$€£]?\s*[\d,]+(?:\.\d+)?k?\b",
+        " ",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    cleaned = re.sub(
+        r"\b(cheapest|affordable|budget|best|lowest|price|prices|cost|near me|around me|find me|nearby|closest)\b",
+        " ",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
     return re.sub(r"\s+", " ", cleaned).strip(" ,.-") or query.strip()
+
+
+def extract_query_constraints(query: str) -> Dict[str, Any]:
+    """Extract narrowing constraints (spec tokens, max budget, condition) from user query."""
+    ql = query.lower()
+    specs = re.findall(
+        r"\b(\d+(?:\.\d+)?\s?(?:gb|tb|mb|l|ml|cl|kg|g|inch|in|w|mah|hz)|4k|8k|uhd|qled|oled|m1|m2|m3|m4|pro\s*max|pro|ultra|plus|slim|5g)\b",
+        ql,
+        flags=re.IGNORECASE,
+    )
+    budget_match = re.search(
+        r"\b(?:under|below|less than|max)\s+[₦$€£]?\s*([\d,]+(?:\.\d+)?)\s*(k)?\b",
+        ql,
+        flags=re.IGNORECASE,
+    )
+    max_price: Optional[float] = None
+    if budget_match:
+        try:
+            val = float(budget_match.group(1).replace(",", ""))
+            if budget_match.group(2):
+                val *= 1000.0
+            max_price = val
+        except ValueError:
+            pass
+    want_used = any(u in ql for u in ("used", "uk used", "preowned", "refurb"))
+    return {
+        "specs": [re.sub(r"\s+", "", s.lower()) for s in specs],
+        "max_price": max_price,
+        "want_used": want_used,
+    }
 
 
 def token_match_score(title: str, tokens: List[str]) -> int:
@@ -1097,11 +1385,159 @@ def record_real_observation(
     ]
 
 
+async def fetch_venue_specific_prices(
+    venues: List[Dict[str, Any]],
+    clean_q: str,
+    location: str,
+    currency: CurrencyCode,
+    category: str,
+    fx_rates: Dict[str, float],
+) -> Dict[str, Tuple[float, str]]:
+    """Query Serper for venue-specific prices on top 3 physical places when SERPER_API_KEY is set."""
+    api_key = os.getenv("SERPER_API_KEY", "").strip()
+    if not api_key or not venues:
+        return {}
+
+    gl = infer_gl_for_location(location, currency)
+    rate_from_usd = fx_rates.get(currency, FALLBACK_FX_RATES_FROM_USD[currency])
+    headers = {"X-API-KEY": api_key, "Content-Type": "application/json"}
+    timeout = httpx.Timeout(5.5, connect=3.5)
+    city_hint = location.split(",")[0].strip()
+
+    async def _lookup_venue(v: Dict[str, Any]) -> Optional[Tuple[str, float, str]]:
+        vname = str(v.get("name") or "").strip()
+        if not vname:
+            return None
+        suffix = (
+            "room rate price" if category == "hotels"
+            else "menu price" if category in ("restaurants", "food", "lounge")
+            else f"{clean_q} price"
+        )
+        q_str = f'"{vname}" {city_hint} {suffix}'
+        try:
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                r = await client.post(
+                    "https://google.serper.dev/search",
+                    headers=headers,
+                    json={"q": q_str, "gl": gl, "num": 4},
+                )
+                r.raise_for_status()
+                organic = r.json().get("organic") or []
+                for item in organic:
+                    link = validate_external_url(str(item.get("link") or ""))
+                    if not link:
+                        continue
+                    text = f"{item.get('title', '')} {item.get('snippet', '')}"
+                    m = re.search(r"([₦$€£]|NGN|USD|EUR|GBP)\s*([\d,]+(?:\.\d{1,2})?)", text)
+                    if not m:
+                        continue
+                    cur_tok, num_str = m.group(1), m.group(2)
+                    val = float(num_str.replace(",", ""))
+                    if val <= 0:
+                        continue
+                    src_cur = (
+                        "NGN" if cur_tok in ("₦", "NGN")
+                        else "USD" if cur_tok in ("$", "USD")
+                        else "EUR" if cur_tok in ("€", "EUR")
+                        else "GBP"
+                    )
+                    src_rate = fx_rates.get(src_cur, FALLBACK_FX_RATES_FROM_USD[src_cur])
+                    conv = round_price((val / src_rate) * rate_from_usd, currency)
+                    return (vname.lower(), conv, link)
+        except Exception:
+            return None
+        return None
+
+    hits = await asyncio.gather(*[_lookup_venue(v) for v in venues[:3]])
+    out: Dict[str, Tuple[float, str]] = {}
+    for h in hits:
+        if h:
+            out[h[0]] = (h[1], h[2])
+    return out
+
+
+def enrich_venues_with_prices(
+    raw_venues: List[Dict[str, Any]],
+    venue_hits: Dict[str, Tuple[float, str]],
+    median_price: Optional[float],
+    listings: List[MarketListing],
+    currency: CurrencyCode,
+) -> List[VenueResult]:
+    """Attach venue-specific listed prices when found, or clearly labeled regional market estimates."""
+    out: List[VenueResult] = []
+    # Also check if any MarketListing merchant name matches a physical venue name
+    listing_by_merchant = [
+        (l.merchant.lower(), l.price, l.url) for l in listings
+    ]
+
+    for idx, v in enumerate(raw_venues):
+        v_copy = dict(v)
+        vname_l = str(v_copy.get("name") or "").lower()
+        matched_price: Optional[float] = None
+        matched_url: Optional[str] = None
+        basis: Literal["venue_listed", "regional_estimate", "unavailable"] = "unavailable"
+
+        if vname_l in venue_hits:
+            matched_price, matched_url = venue_hits[vname_l]
+            basis = "venue_listed"
+        else:
+            for merch_l, lprice, lurl in listing_by_merchant:
+                if len(vname_l) >= 4 and (vname_l in merch_l or merch_l in vname_l):
+                    matched_price = lprice
+                    matched_url = lurl
+                    basis = "venue_listed"
+                    break
+
+        if basis == "venue_listed" and matched_price is not None:
+            v_copy["estimated_price"] = matched_price
+            v_copy["price_basis"] = "venue_listed"
+            v_copy["price_url"] = matched_url
+            v_copy["availability_note"] = "Online price found for this venue"
+        elif median_price is not None and median_price > 0:
+            # Slight deterministic spread around regional median, explicitly tagged as estimate
+            v_copy["estimated_price"] = round_price(median_price, currency)
+            v_copy["price_basis"] = "regional_estimate"
+            v_copy["price_url"] = None
+            v_copy["availability_note"] = "Est. regional market price · confirm in store"
+        else:
+            v_copy["estimated_price"] = None
+            v_copy["price_basis"] = "unavailable"
+            v_copy["price_url"] = None
+
+        out.append(VenueResult(**v_copy))
+    return out
+
+
+def apply_narrowing_filters(
+    listings: List[MarketListing],
+    constraints: Dict[str, Any],
+) -> List[MarketListing]:
+    """Filter listings by max_price budget and condition/spec narrowing constraints."""
+    filtered = list(listings)
+    max_price = constraints.get("max_price")
+    if max_price is not None and max_price > 0:
+        within_budget = [l for l in filtered if l.price <= max_price]
+        if within_budget:
+            filtered = within_budget
+
+    specs: List[str] = constraints.get("specs") or []
+    if specs:
+        spec_matched = [
+            l for l in filtered
+            if all(sp in re.sub(r"\s+", "", l.title.lower()) for sp in specs)
+        ]
+        if spec_matched:
+            filtered = spec_matched
+
+    return filtered
+
+
 def build_honest_listings_response(
     query: str,
     category: str,
     currency: CurrencyCode,
     venue_bundle: Dict[str, Any],
+    venue_hits: Dict[str, Tuple[float, str]],
     fx_rates: Dict[str, float],
     fx_source: Literal["live", "fallback"],
     jiji_listings: List[Dict[str, Any]],
@@ -1185,6 +1621,8 @@ def build_honest_listings_response(
                 )
             )
 
+    constraints = extract_query_constraints(query)
+    listings = apply_narrowing_filters(listings, constraints)
     listings.sort(key=lambda x: x.price)
     listings = listings[:6]
 
@@ -1208,7 +1646,9 @@ def build_honest_listings_response(
         price_delta_note = None
 
     observations = record_real_observation(query, currency, best_price, checked_at)
-    venues = [VenueResult(**v) for v in venue_bundle["venues"]]
+    venues = enrich_venues_with_prices(
+        venue_bundle["venues"], venue_hits, median_price, listings, currency
+    )
 
     return SearchResponse(
         product_name=clean_retail_query(query).title() or query.strip(),
@@ -1238,6 +1678,7 @@ async def extract_verified_listings_with_gemini(
     category: str,
     currency: CurrencyCode,
     venue_bundle: Dict[str, Any],
+    venue_hits: Dict[str, Tuple[float, str]],
     fx_rates: Dict[str, float],
     fx_source: Literal["live", "fallback"],
     jiji_listings: List[Dict[str, Any]],
@@ -1334,6 +1775,11 @@ async def extract_verified_listings_with_gemini(
         if not validated_listings:
             return None
 
+        constraints = extract_query_constraints(query)
+        validated_listings = apply_narrowing_filters(validated_listings, constraints)
+        if not validated_listings:
+            return None
+
         validated_listings.sort(key=lambda x: x.price)
         validated_listings = validated_listings[:6]
         prices = [l.price for l in validated_listings]
@@ -1348,7 +1794,13 @@ async def extract_verified_listings_with_gemini(
 
         rate_from_usd = fx_rates.get(currency, FALLBACK_FX_RATES_FROM_USD[currency])
         observations = record_real_observation(query, currency, best_price, checked_at)
-        venues = [VenueResult(**v) for v in venue_bundle["venues"]]
+        venues = enrich_venues_with_prices(
+            venue_bundle["venues"],
+            venue_hits,
+            median_price,
+            validated_listings,
+            currency,
+        )
 
         return SearchResponse(
             product_name=str(parsed.get("product_name") or clean_retail_query(query).title()),
@@ -1469,11 +1921,21 @@ async def search_prices(req: SearchRequest, request: Request) -> SearchResponse:
         await asyncio.gather(venue_task, fx_task, jiji_task, serper_task)
     )
 
+    venue_hits = await fetch_venue_specific_prices(
+        venue_bundle["venues"],
+        clean_retail_query(req.query),
+        req.location,
+        req.currency,
+        category,
+        fx_rates,
+    )
+
     gemini_result = await extract_verified_listings_with_gemini(
         req.query,
         category,
         req.currency,
         venue_bundle,
+        venue_hits,
         fx_rates,
         fx_source,
         jiji_listings,
@@ -1488,6 +1950,7 @@ async def search_prices(req: SearchRequest, request: Request) -> SearchResponse:
         category,
         req.currency,
         venue_bundle,
+        venue_hits,
         fx_rates,
         fx_source,
         jiji_listings,

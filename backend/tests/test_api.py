@@ -98,6 +98,86 @@ class PryzzBackendAuditTests(unittest.TestCase):
             r_blocked = self.client.post("/api/reverse-geocode", json={"lat": 4.8, "lon": 7.0})
             self.assertEqual(r_blocked.status_code, 429)
 
+    def test_broadened_category_detection(self) -> None:
+        self.assertEqual(main.detect_category("Ibom Air flight ticket Lagos to Abuja"), "flights")
+        self.assertEqual(main.detect_category("shortlet apartment in Lekki"), "hotels")
+        self.assertEqual(main.detect_category("best buka for amala"), "restaurants")
+        self.assertEqual(main.detect_category("chilled zobo drink"), "drinks")
+        self.assertEqual(main.detect_category("gala and chin chin snacks"), "snacks")
+        self.assertEqual(main.detect_category("ankara kaftan outfit"), "boutiques")
+        self.assertEqual(main.detect_category("20000mah power bank"), "tech")
+
+    def test_narrowing_filters_and_venue_price_enrichment(self) -> None:
+        constraints = main.extract_query_constraints("Apple iPhone 16 Pro 256GB under 950000 near GRA")
+        self.assertIn("256gb", constraints["specs"])
+        self.assertEqual(constraints["max_price"], 950000.0)
+        self.assertEqual(main.clean_retail_query("cheapest 1L Peak milk near GRA"), "1L Peak milk")
+
+        listings = [
+            main.MarketListing(
+                title="Apple iPhone 16 Pro 256GB",
+                merchant="Slot Nigeria",
+                condition="New",
+                price=900000.0,
+                currency_symbol="₦",
+                url="https://slot.ng/iphone",
+                source="Google Shopping",
+                checked_at="2026-12-19T16:00:00Z",
+            ),
+            main.MarketListing(
+                title="Apple iPhone 16 Pro 128GB",
+                merchant="Other Store",
+                condition="New",
+                price=800000.0,
+                currency_symbol="₦",
+                url="https://example.com/128",
+                source="Google Shopping",
+                checked_at="2026-12-19T16:00:00Z",
+            ),
+        ]
+        narrowed = main.apply_narrowing_filters(listings, constraints)
+        self.assertEqual(len(narrowed), 1)
+        self.assertEqual(narrowed[0].merchant, "Slot Nigeria")
+
+        venues = main.enrich_venues_with_prices(
+            [
+                {
+                    "name": "Slot Nigeria",
+                    "address": "GRA",
+                    "shop_type": "electronics",
+                    "availability_note": "",
+                    "distance": "1.2 km",
+                    "distance_km": 1.2,
+                    "eta_mins": 5,
+                    "distance_mode": "road_routing",
+                    "lat": 4.8,
+                    "lon": 7.0,
+                    "maps_url": "https://www.google.com/maps/dir/?api=1&destination=4.8,7.0",
+                },
+                {
+                    "name": "Market Square GRA",
+                    "address": "GRA",
+                    "shop_type": "supermarket",
+                    "availability_note": "",
+                    "distance": "2.0 km",
+                    "distance_km": 2.0,
+                    "eta_mins": 7,
+                    "distance_mode": "road_routing",
+                    "lat": 4.81,
+                    "lon": 7.01,
+                    "maps_url": "https://www.google.com/maps/dir/?api=1&destination=4.81,7.01",
+                },
+            ],
+            {},
+            900000.0,
+            narrowed,
+            "NGN",
+        )
+        self.assertEqual(venues[0].price_basis, "venue_listed")
+        self.assertEqual(venues[0].estimated_price, 900000.0)
+        self.assertEqual(venues[1].price_basis, "regional_estimate")
+        self.assertEqual(venues[1].estimated_price, 900000.0)
+
 
 if __name__ == "__main__":
     unittest.main()

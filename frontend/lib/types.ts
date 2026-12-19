@@ -17,6 +17,9 @@ export interface VenueResult {
   address: string;
   shop_type: string;
   availability_note: string;
+  estimated_price: number | null;
+  price_basis: "venue_listed" | "regional_estimate" | "unavailable";
+  price_url: string | null;
   distance: string;
   distance_km: number;
   eta_mins: number;
