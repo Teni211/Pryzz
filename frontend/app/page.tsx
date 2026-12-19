@@ -197,7 +197,28 @@ export default function PryzzPage() {
     return () => document.removeEventListener("mousedown", handleOutsideClick);
   }, []);
 
+  // Warm up backend & auto-detect GPS ASAP on mount
   useEffect(() => {
+    fetch(`${getApiBase()}/health`).catch(() => {});
+
+    try {
+      const cached = sessionStorage.getItem("pryzz-gps-cache");
+      if (cached) {
+        const parsed = JSON.parse(cached) as {
+          lat: number;
+          lon: number;
+          label: string;
+        };
+        if (parsed.lat && parsed.lon && parsed.label && !manualLocationChosenRef.current) {
+          setGpsCoords({ lat: parsed.lat, lon: parsed.lon });
+          setLocation(parsed.label);
+          setCustomLocation(parsed.label);
+        }
+      }
+    } catch {
+      // Ignore storage errors
+    }
+
     if (typeof navigator === "undefined" || !navigator.geolocation) return;
 
     let cancelled = false;
@@ -208,11 +229,14 @@ export default function PryzzPage() {
         setGpsCoords(coords);
 
         let resolvedLabel = `${coords.lat.toFixed(4)}, ${coords.lon.toFixed(4)}`;
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 3500);
         try {
           const res = await fetch(`${getApiBase()}/api/reverse-geocode`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(coords),
+            signal: controller.signal,
           });
           if (res.ok) {
             const data = await res.json();
@@ -220,15 +244,25 @@ export default function PryzzPage() {
           }
         } catch {
           // Keep coordinate label
+        } finally {
+          clearTimeout(timer);
         }
 
         if (!cancelled && !manualLocationChosenRef.current) {
           setLocation(resolvedLabel);
           setCustomLocation(resolvedLabel);
+          try {
+            sessionStorage.setItem(
+              "pryzz-gps-cache",
+              JSON.stringify({ lat: coords.lat, lon: coords.lon, label: resolvedLabel })
+            );
+          } catch {
+            // Ignore
+          }
         }
       },
       () => {},
-      { enableHighAccuracy: false, timeout: 6000, maximumAge: 120000 }
+      { enableHighAccuracy: false, timeout: 3500, maximumAge: 300000 }
     );
 
     return () => {
@@ -321,11 +355,14 @@ export default function PryzzPage() {
         setGpsCoords(coords);
 
         let resolvedLabel = `${lat.toFixed(4)}, ${lon.toFixed(4)}`;
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 3500);
         try {
           const res = await fetch(`${getApiBase()}/api/reverse-geocode`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify(coords),
+            signal: controller.signal,
           });
           if (res.ok) {
             const data = await res.json();
@@ -333,6 +370,17 @@ export default function PryzzPage() {
           }
         } catch {
           // Keep coordinates
+        } finally {
+          clearTimeout(timer);
+        }
+
+        try {
+          sessionStorage.setItem(
+            "pryzz-gps-cache",
+            JSON.stringify({ lat, lon, label: resolvedLabel })
+          );
+        } catch {
+          // Ignore
         }
 
         setLocation(resolvedLabel);
@@ -353,7 +401,7 @@ export default function PryzzPage() {
             : "Could not read GPS signal. Try again or enter your city."
         );
       },
-      { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 }
+      { enableHighAccuracy: false, timeout: 5000, maximumAge: 120000 }
     );
   };
 

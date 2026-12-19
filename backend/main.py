@@ -88,6 +88,9 @@ def _get_allowed_origins() -> List[str]:
 
 # Caches & Rate Limiting
 _VENUE_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+_REVERSE_GEO_CACHE: Dict[str, Tuple[float, str]] = {}
+_SERPER_CACHE: Dict[str, Tuple[float, List[Dict[str, str]]]] = {}
+_SEARCH_CACHE: Dict[str, Tuple[float, "SearchResponse"]] = {}
 _FX_CACHE: Tuple[float, Dict[str, float], str] = (
     0.0,
     dict(FALLBACK_FX_RATES_FROM_USD),
@@ -1302,8 +1305,14 @@ async def fetch_serper_snippets(
 
     gl = infer_gl_for_location(location, currency)
     clean_q = clean_retail_query(query)
+    cache_key = f"{clean_q.lower()}:{gl}:{category}"
+    now = time.monotonic()
+    cached = _SERPER_CACHE.get(cache_key)
+    if cached and cached[0] > now:
+        return cached[1]
+
     headers = {"X-API-KEY": api_key, "Content-Type": "application/json"}
-    timeout = httpx.Timeout(10.0, connect=6.0)
+    timeout = httpx.Timeout(5.5, connect=3.5)
 
     if category == "flights":
         search_q = f"{clean_q} flight ticket price {currency}"
@@ -1379,6 +1388,8 @@ async def fetch_serper_snippets(
                 "link": link,
             }
         )
+    if snippets:
+        _SERPER_CACHE[cache_key] = (now + 180.0, snippets)
     return snippets
 
 
@@ -1427,7 +1438,7 @@ async def fetch_venue_specific_prices(
     gl = infer_gl_for_location(location, currency)
     rate_from_usd = fx_rates.get(currency, FALLBACK_FX_RATES_FROM_USD[currency])
     headers = {"X-API-KEY": api_key, "Content-Type": "application/json"}
-    timeout = httpx.Timeout(5.5, connect=3.5)
+    timeout = httpx.Timeout(3.5, connect=2.5)
     city_hint = location.split(",")[0].strip()
 
     async def _lookup_venue(v: Dict[str, Any]) -> Optional[Tuple[str, float, str]]:
@@ -1474,7 +1485,7 @@ async def fetch_venue_specific_prices(
             return None
         return None
 
-    hits = await asyncio.gather(*[_lookup_venue(v) for v in venues[:3]])
+    hits = await asyncio.gather(*[_lookup_venue(v) for v in venues[:2]])
     out: Dict[str, Tuple[float, str]] = {}
     for h in hits:
         if h:
@@ -1720,6 +1731,8 @@ async def extract_verified_listings_with_gemini(
 
     symbol = CURRENCY_SYMBOLS[currency]
     cat_label = CATEGORY_CONFIG.get(category, {}).get("label", "Retail")
+    shopping_hits = [s for s in serper_snippets if s.get("kind") == "shopping"]
+    prompt_snippets = shopping_hits[:8] if len(shopping_hits) >= 3 else serper_snippets[:10]
 
     prompt = (
         f"You are a strict price extraction validator for Pryzz.\n"
@@ -1728,7 +1741,7 @@ async def extract_verified_listings_with_gemini(
         f"Target currency: {currency} ({symbol})\n"
         f"Live FX rates (from 1 USD): {json.dumps(fx_rates)}\n\n"
         f"Raw search snippets (each has a 'link' URL):\n"
-        f"{json.dumps(serper_snippets, ensure_ascii=False)}\n\n"
+        f"{json.dumps(prompt_snippets, ensure_ascii=False)}\n\n"
         "STRICT RULES:\n"
         "- Extract ONLY real listings explicitly present in the snippets above that have a valid 'link' URL and an explicit numeric price.\n"
         "- NEVER invent, estimate, or extrapolate a price if none appears in the snippet.\n"
@@ -1766,7 +1779,7 @@ async def extract_verified_listings_with_gemini(
         return response.text or ""
 
     try:
-        raw_json = await asyncio.wait_for(asyncio.to_thread(_call_sync), timeout=14.0)
+        raw_json = await asyncio.wait_for(asyncio.to_thread(_call_sync), timeout=7.5)
         parsed = json.loads(raw_json)
         allowed_urls = {
             validate_external_url(s.get("link", "")) for s in serper_snippets
@@ -1869,10 +1882,16 @@ async def reverse_geocode(
     req: ReverseGeocodeRequest, request: Request
 ) -> ReverseGeocodeResponse:
     _check_rate_limit(request)
+    cache_key = f"{req.lat:.3f},{req.lon:.3f}"
+    now = time.monotonic()
+    cached = _REVERSE_GEO_CACHE.get(cache_key)
+    if cached and cached[0] > now:
+        return ReverseGeocodeResponse(location=cached[1], lat=req.lat, lon=req.lon)
+
     geoapify_key = os.getenv("GEOAPIFY_API_KEY", "").strip()
     if geoapify_key:
         try:
-            async with httpx.AsyncClient(timeout=httpx.Timeout(5.0, connect=3.0)) as client:
+            async with httpx.AsyncClient(timeout=httpx.Timeout(3.2, connect=2.2)) as client:
                 resp = await client.get(
                     "https://api.geoapify.com/v1/geocode/reverse",
                     params={"lat": req.lat, "lon": req.lon, "apiKey": geoapify_key},
@@ -1888,8 +1907,10 @@ async def reverse_geocode(
                     ]
                     cleaned = [str(p).strip() for p in parts if p and str(p).strip()]
                     if cleaned:
+                        label = ", ".join(dict.fromkeys(cleaned))
+                        _REVERSE_GEO_CACHE[cache_key] = (now + 900.0, label)
                         return ReverseGeocodeResponse(
-                            location=", ".join(dict.fromkeys(cleaned)),
+                            location=label,
                             lat=req.lat,
                             lon=req.lon,
                         )
@@ -1932,6 +1953,14 @@ async def search_prices(req: SearchRequest, request: Request) -> SearchResponse:
     _check_rate_limit(request)
     category = detect_category(req.query)
     checked_at = datetime.now(timezone.utc).isoformat()
+    search_cache_key = (
+        f"{req.query.strip().lower()}:{req.location.strip().lower()}:"
+        f"{req.currency}:{'gps' if req.used_gps else 'txt'}"
+    )
+    now = time.monotonic()
+    cached_resp = _SEARCH_CACHE.get(search_cache_key)
+    if cached_resp and cached_resp[0] > now:
+        return cached_resp[1]
 
     venue_task = asyncio.create_task(
         fetch_real_venues(
@@ -1987,9 +2016,10 @@ async def search_prices(req: SearchRequest, request: Request) -> SearchResponse:
             gemini_result.listings,
             req.currency,
         )
+        _SEARCH_CACHE[search_cache_key] = (now + 90.0, gemini_result)
         return gemini_result
 
-    return build_honest_listings_response(
+    fallback_resp = build_honest_listings_response(
         req.query,
         category,
         req.currency,
@@ -2001,3 +2031,5 @@ async def search_prices(req: SearchRequest, request: Request) -> SearchResponse:
         serper_snippets,
         checked_at,
     )
+    _SEARCH_CACHE[search_cache_key] = (now + 90.0, fallback_resp)
+    return fallback_resp
