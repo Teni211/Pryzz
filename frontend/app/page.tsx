@@ -75,9 +75,9 @@ const SUGGESTION_CHIPS = [
 const EXPLORE_CATEGORIES = [
   { id: "restaurants", label: "Restaurants", query: "Best restaurants dinner menu", icon: Utensils },
   { id: "flights", label: "Flight Tickets", query: "Flight ticket Lagos to Abuja", icon: Plane },
-  { id: "food", label: "Food", query: "Jollof rice and grilled chicken meal", icon: Utensils },
-  { id: "snacks", label: "Snacks", query: "Pringles chips & meat pie snacks", icon: Cookie },
-  { id: "drinks", label: "Drinks", query: "1L Peak milk & bottled drinks", icon: Coffee },
+  { id: "food", label: "Food", query: "Jollof rice and grilled chicken", icon: Utensils },
+  { id: "snacks", label: "Snacks", query: "Pringles Original chips", icon: Cookie },
+  { id: "drinks", label: "Drinks", query: "Peak Milk 1L", icon: Coffee },
   { id: "tech", label: "Tech Gadgets", query: "Apple iPhone 16 Pro 256GB", icon: Smartphone },
   { id: "hotels", label: "Hotels", query: "Luxury hotel room per night", icon: Hotel },
   { id: "boutiques", label: "Boutiques", query: "Designer sneakers boutique fashion", icon: ShoppingBag },

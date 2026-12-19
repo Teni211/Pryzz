@@ -1156,7 +1156,8 @@ async def fetch_jiji_listings(query: str, category: str) -> List[Dict[str, Any]]
     if not CATEGORY_CONFIG.get(category, {}).get("use_jiji", True):
         return []
 
-    clean_q = clean_retail_query(query)
+    raw_q = _primary_shopping_term(clean_retail_query(query))
+    clean_q = raw_q
     cache_key = clean_q.lower()
     now = time.monotonic()
     cached = _JIJI_CACHE.get(cache_key)
@@ -1296,6 +1297,38 @@ def infer_gl_for_location(location: str, currency: CurrencyCode) -> str:
     return SERPER_GL_CODES.get(currency, "us")
 
 
+def _serper_city_hint(location: str) -> str:
+    """Extract a clean city/area hint for Serper search (never pass raw lat,lon coords)."""
+    loc = location.strip()
+    if not loc or re.match(r"^-?\d+\.\d+\s*,\s*-?\d+\.\d+$", loc):
+        return ""
+    parts = [p.strip() for p in loc.split(",") if p.strip()]
+    # Drop trailing country/postal tokens if there are 3+ parts; keep neighbourhood/city
+    if len(parts) >= 3:
+        return ", ".join(parts[:2])
+    return loc
+
+
+def _country_hint_from_gl(gl: str) -> str:
+    return {
+        "ng": "Nigeria",
+        "uk": "UK",
+        "us": "USA",
+        "de": "Germany",
+    }.get(gl, "")
+
+
+def _primary_shopping_term(clean_q: str) -> str:
+    """Extract primary item when user types compound phrases with '&' or ','."""
+    part = re.split(
+        r"\s*(?:&|,|\band\b(?=\s+(?:bottled|drinks|snacks|chips|fries|meat)))\s*",
+        clean_q,
+        maxsplit=1,
+        flags=re.IGNORECASE,
+    )[0]
+    return re.sub(r"\s+", " ", part).strip() or clean_q
+
+
 async def fetch_serper_snippets(
     query: str, location: str, currency: CurrencyCode, category: str
 ) -> List[Dict[str, str]]:
@@ -1305,26 +1338,30 @@ async def fetch_serper_snippets(
 
     gl = infer_gl_for_location(location, currency)
     clean_q = clean_retail_query(query)
-    cache_key = f"{clean_q.lower()}:{gl}:{category}"
+    primary_q = _primary_shopping_term(clean_q)
+    city_hint = _serper_city_hint(location)
+    country_hint = _country_hint_from_gl(gl)
+    loc_phrase = f" in {city_hint}" if city_hint else (f" in {country_hint}" if country_hint else "")
+    cache_key = f"{clean_q.lower()}:{city_hint.lower()}:{gl}:{category}"
     now = time.monotonic()
     cached = _SERPER_CACHE.get(cache_key)
     if cached and cached[0] > now:
         return cached[1]
 
     headers = {"X-API-KEY": api_key, "Content-Type": "application/json"}
-    timeout = httpx.Timeout(5.5, connect=3.5)
+    timeout = httpx.Timeout(6.5, connect=3.5)
 
     if category == "flights":
         search_q = f"{clean_q} flight ticket price {currency}"
         run_shopping = False
     elif category == "hotels":
-        search_q = f"{clean_q} hotel rate per night in {location}"
+        search_q = f"{clean_q} hotel rate per night{loc_phrase}"
         run_shopping = False
     elif category in ("restaurants", "lounge"):
-        search_q = f"{clean_q} menu prices in {location}"
+        search_q = f"{clean_q} menu prices{loc_phrase}"
         run_shopping = False
     else:
-        search_q = f"{clean_q} price in {location}"
+        search_q = f"{primary_q} price{loc_phrase}"
         run_shopping = True
 
     async def _call(endpoint: str, q_text: str) -> Dict[str, Any]:
@@ -1341,13 +1378,33 @@ async def fetch_serper_snippets(
             return {}
 
     if run_shopping:
-        shop_data, search_data = await asyncio.gather(
-            _call("shopping", clean_q),
-            _call("search", search_q),
-        )
+        # Also run a country-wide price search concurrently for food/snacks/drinks/retail so we always get real prices
+        broad_q = f"{primary_q} price {country_hint}".strip()
+        tasks = [_call("shopping", primary_q), _call("search", search_q)]
+        if broad_q.lower() != search_q.lower():
+            tasks.append(_call("search", broad_q))
+        results = await asyncio.gather(*tasks)
+        shop_data = results[0]
+        search_data = results[1]
+        if len(results) > 2:
+            search_data.setdefault("organic", []).extend((results[2].get("organic") or [])[:5])
+            search_data.setdefault("shopping", []).extend((results[2].get("shopping") or [])[:4])
     else:
         shop_data = {}
         search_data = await _call("search", search_q)
+
+    # If still no priced snippets, broaden once to menu/price search without neighbourhood
+    has_priced_hit = bool(shop_data.get("shopping") or search_data.get("shopping")) or any(
+        re.search(r"[₦$€£]\s*\d", f"{o.get('title', '')} {o.get('snippet', '')}")
+        for o in (search_data.get("organic") or [])
+    )
+    if not has_priced_hit:
+        broad_fallback_q = f"{primary_q} menu price {country_hint}".strip() if category in ("food", "restaurants", "lounge") else f"{primary_q} price {country_hint}".strip()
+        extra_search = await _call("search", broad_fallback_q)
+        if extra_search.get("organic"):
+            search_data.setdefault("organic", []).extend(extra_search["organic"][:5])
+        if extra_search.get("shopping"):
+            search_data.setdefault("shopping", []).extend(extra_search["shopping"][:4])
 
     snippets: List[Dict[str, str]] = []
     for item in (shop_data.get("shopping") or [])[:8]:
@@ -1732,7 +1789,22 @@ async def extract_verified_listings_with_gemini(
     symbol = CURRENCY_SYMBOLS[currency]
     cat_label = CATEGORY_CONFIG.get(category, {}).get("label", "Retail")
     shopping_hits = [s for s in serper_snippets if s.get("kind") == "shopping"]
-    prompt_snippets = shopping_hits[:8] if len(shopping_hits) >= 3 else serper_snippets[:10]
+    prompt_snippets = list(shopping_hits[:8] if len(shopping_hits) >= 3 else serper_snippets[:10])
+    # Include verified Jiji listings as additional candidate snippets when available
+    ngn_per_usd = fx_rates.get("NGN", FALLBACK_FX_RATES_FROM_USD["NGN"])
+    rate_from_usd = fx_rates.get(currency, FALLBACK_FX_RATES_FROM_USD[currency])
+    for jl in jiji_listings[:4]:
+        j_ngn = float(jl["price_ngn"])
+        j_conv = j_ngn if currency == "NGN" else round_price((j_ngn / ngn_per_usd) * rate_from_usd, currency)
+        prompt_snippets.append(
+            {
+                "kind": "listing",
+                "title": str(jl["title"]),
+                "price": f"{symbol}{j_conv}",
+                "source": str(jl.get("merchant") or "Jiji Nigeria"),
+                "link": str(jl["url"]),
+            }
+        )
 
     prompt = (
         f"You are a strict price extraction validator for Pryzz.\n"
@@ -1744,6 +1816,8 @@ async def extract_verified_listings_with_gemini(
         f"{json.dumps(prompt_snippets, ensure_ascii=False)}\n\n"
         "STRICT RULES:\n"
         "- Extract ONLY real listings explicitly present in the snippets above that have a valid 'link' URL and an explicit numeric price.\n"
+        "- Include valid prices from restaurant menus, food delivery apps (Chowdeck, Glovo, Bolt Food, Uber Eats, etc.), supermarkets, hotels, airlines, and online retailers.\n"
+        "- If a snippet mentions a price range (e.g. ₦4,500 - ₦8,500), extract the lower price (4500).\n"
         "- NEVER invent, estimate, or extrapolate a price if none appears in the snippet.\n"
         "- Reject accessories (cases, chargers, cables, screen protectors), wrong model generations, or mismatched specs.\n"
         "- Label condition honestly ('New', 'Used / Refurbished', or 'Listed'). Exclude used/refurbished items unless the user asked for used.\n"
@@ -1779,16 +1853,27 @@ async def extract_verified_listings_with_gemini(
         return response.text or ""
 
     try:
-        raw_json = await asyncio.wait_for(asyncio.to_thread(_call_sync), timeout=7.5)
+        raw_json = await asyncio.wait_for(asyncio.to_thread(_call_sync), timeout=9.5)
         parsed = json.loads(raw_json)
+        if isinstance(parsed, list):
+            parsed_listings = parsed
+            parsed_name = clean_retail_query(query).title()
+        elif isinstance(parsed, dict):
+            parsed_listings = parsed.get("listings") or []
+            parsed_name = str(parsed.get("product_name") or clean_retail_query(query).title())
+        else:
+            return None
+
         allowed_urls = {
-            validate_external_url(s.get("link", "")) for s in serper_snippets
+            validate_external_url(s.get("link", "")) for s in prompt_snippets
         }
         allowed_urls.discard(None)
 
         validated_listings: List[MarketListing] = []
         seen_urls = set()
-        for item in parsed.get("listings") or []:
+        for item in parsed_listings:
+            if not isinstance(item, dict):
+                continue
             url = validate_external_url(str(item.get("url") or ""))
             # Reject any URL not actually present in our fetched snippets
             if not url or url not in allowed_urls or url in seen_urls:
@@ -1847,7 +1932,7 @@ async def extract_verified_listings_with_gemini(
         )
 
         return SearchResponse(
-            product_name=str(parsed.get("product_name") or clean_retail_query(query).title()),
+            product_name=parsed_name,
             category=cat_label,
             price_verified=True,
             best_price=best_price,
