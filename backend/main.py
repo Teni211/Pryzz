@@ -653,7 +653,7 @@ async def enrich_road_routing(
         resp = await client.get(
             f"https://router.project-osrm.org/table/v1/driving/{coords_str}",
             params={"sources": "0", "annotations": "distance,duration"},
-            timeout=4.5,
+            timeout=2.6,
         )
         resp.raise_for_status()
         data = resp.json()
@@ -1853,7 +1853,7 @@ async def extract_verified_listings_with_gemini(
         return response.text or ""
 
     try:
-        raw_json = await asyncio.wait_for(asyncio.to_thread(_call_sync), timeout=9.5)
+        raw_json = await asyncio.wait_for(asyncio.to_thread(_call_sync), timeout=6.5)
         parsed = json.loads(raw_json)
         if isinstance(parsed, list):
             parsed_listings = parsed
@@ -2066,16 +2066,23 @@ async def search_prices(req: SearchRequest, request: Request) -> SearchResponse:
         await asyncio.gather(venue_task, fx_task, jiji_task, serper_task)
     )
 
-    venue_hits_task = asyncio.create_task(
-        fetch_venue_specific_prices(
-            venue_bundle["venues"],
-            clean_retail_query(req.query),
-            req.location,
-            req.currency,
-            category,
-            fx_rates,
-        )
-    )
+    async def _bounded_venue_prices() -> Dict[str, Tuple[float, str]]:
+        try:
+            return await asyncio.wait_for(
+                fetch_venue_specific_prices(
+                    venue_bundle["venues"],
+                    clean_retail_query(req.query),
+                    req.location,
+                    req.currency,
+                    category,
+                    fx_rates,
+                ),
+                timeout=2.5,
+            )
+        except Exception:
+            return {}
+
+    venue_hits_task = asyncio.create_task(_bounded_venue_prices())
     gemini_task = asyncio.create_task(
         extract_verified_listings_with_gemini(
             req.query,

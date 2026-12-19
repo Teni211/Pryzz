@@ -47,9 +47,11 @@ import TouristClock from "@/components/TouristClock";
 import {
   CurrencyCode,
   formatPrice,
+  PriceObservationPoint,
   SearchResponse,
   ThemeMode,
 } from "@/lib/types";
+import { mergeAndPersistObservations } from "@/lib/history";
 
 const CURRENCIES: { code: CurrencyCode; symbol: string }[] = [
   { code: "NGN", symbol: "₦" },
@@ -189,6 +191,7 @@ export default function PryzzPage() {
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<SearchResponse | null>(null);
+  const [mergedObservations, setMergedObservations] = useState<PriceObservationPoint[]>([]);
   const [latencyMs, setLatencyMs] = useState<number | null>(null);
 
   const popoverRef = useRef<HTMLDivElement | null>(null);
@@ -321,7 +324,16 @@ export default function PryzzPage() {
         const elapsed = Math.max(1, Math.round(performance.now() - started));
 
         if (reqId === requestIdRef.current) {
+          const persisted = mergeAndPersistObservations(
+            data.product_name,
+            trimmed,
+            targetCurrency,
+            data.observations || [],
+            data.price_verified ? data.best_price : null,
+            data.checked_at
+          );
           setResult(data);
+          setMergedObservations(persisted);
           setLatencyMs(elapsed);
           if (scrollToResult && typeof window !== "undefined") {
             setTimeout(() => {
@@ -1043,7 +1055,7 @@ export default function PryzzPage() {
           </motion.div>
 
           <PriceChartCard
-            observations={result?.observations ?? []}
+            observations={mergedObservations}
             productName={result?.product_name ?? null}
             currency={currency}
             currencySymbol={result?.currency_symbol ?? activeCurrencySymbol}
