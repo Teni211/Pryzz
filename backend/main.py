@@ -292,6 +292,32 @@ def validate_external_url(url: str) -> Optional[str]:
     return None
 
 
+def normalize_venue_name(name: str) -> str:
+    n = name.lower().strip()
+    n = n.replace("centre", "center")
+    n = re.sub(r"[^a-z0-9\s]", "", n)
+    return re.sub(r"\s+", " ", n).strip()
+
+
+def is_sane_category_price(price_local: float, category: str, fx_rates: Dict[str, float], currency: CurrencyCode) -> bool:
+    """Reject obvious non-price numbers (e.g. ₦100 dinner menu or ₦500 flight ticket)."""
+    rate_from_usd = fx_rates.get(currency, FALLBACK_FX_RATES_FROM_USD[currency])
+    usd_equiv = price_local / (rate_from_usd or 1.0)
+    min_usd_by_cat = {
+        "flights": 25.0,
+        "hotels": 12.0,
+        "tech": 15.0,
+        "boutiques": 4.0,
+        "restaurants": 2.5,
+        "lounge": 2.5,
+        "food": 1.5,
+        "snacks": 0.4,
+        "drinks": 0.4,
+        "stores": 0.5,
+    }
+    return usd_equiv >= min_usd_by_cat.get(category, 0.5)
+
+
 def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     radius_km = 6371.0
     phi1 = math.radians(lat1)
@@ -754,8 +780,8 @@ async def fetch_geoapify_places(
             name = str(props.get("name") or "").strip()
             if not name:
                 continue
-            norm = name.lower()
-            if norm in seen_names:
+            norm = normalize_venue_name(name)
+            if not norm or norm in seen_names:
                 continue
             seen_names.add(norm)
             coords = (feat.get("geometry") or {}).get("coordinates") or []
@@ -1578,6 +1604,8 @@ def build_honest_listings_response(
         )
         src_rate = fx_rates.get(src_cur, FALLBACK_FX_RATES_FROM_USD[src_cur])
         converted = round_price((val / src_rate) * rate_from_usd, currency)
+        if not is_sane_category_price(converted, category, fx_rates, currency):
+            continue
         seen_urls.add(url)
         title = str(snip.get("title") or query).strip()
         tl = title.lower()
@@ -1757,6 +1785,9 @@ async def extract_verified_listings_with_gemini(
             except (TypeError, ValueError):
                 continue
             if price_val <= 0:
+                continue
+            rounded_val = round_price(price_val, currency)
+            if not is_sane_category_price(rounded_val, category, fx_rates, currency):
                 continue
             seen_urls.add(url)
             validated_listings.append(
