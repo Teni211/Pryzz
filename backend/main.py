@@ -1921,28 +1921,41 @@ async def search_prices(req: SearchRequest, request: Request) -> SearchResponse:
         await asyncio.gather(venue_task, fx_task, jiji_task, serper_task)
     )
 
-    venue_hits = await fetch_venue_specific_prices(
-        venue_bundle["venues"],
-        clean_retail_query(req.query),
-        req.location,
-        req.currency,
-        category,
-        fx_rates,
+    venue_hits_task = asyncio.create_task(
+        fetch_venue_specific_prices(
+            venue_bundle["venues"],
+            clean_retail_query(req.query),
+            req.location,
+            req.currency,
+            category,
+            fx_rates,
+        )
+    )
+    gemini_task = asyncio.create_task(
+        extract_verified_listings_with_gemini(
+            req.query,
+            category,
+            req.currency,
+            venue_bundle,
+            {},
+            fx_rates,
+            fx_source,
+            jiji_listings,
+            serper_snippets,
+            checked_at,
+        )
     )
 
-    gemini_result = await extract_verified_listings_with_gemini(
-        req.query,
-        category,
-        req.currency,
-        venue_bundle,
-        venue_hits,
-        fx_rates,
-        fx_source,
-        jiji_listings,
-        serper_snippets,
-        checked_at,
-    )
+    venue_hits, gemini_result = await asyncio.gather(venue_hits_task, gemini_task)
+
     if gemini_result is not None:
+        gemini_result.venues = enrich_venues_with_prices(
+            venue_bundle["venues"],
+            venue_hits,
+            gemini_result.median_price,
+            gemini_result.listings,
+            req.currency,
+        )
         return gemini_result
 
     return build_honest_listings_response(
