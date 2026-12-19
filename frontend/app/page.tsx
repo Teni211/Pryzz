@@ -135,6 +135,26 @@ function getApiBase(): string {
   return "http://localhost:8000";
 }
 
+function readCachedGps(): { lat: number; lon: number; label: string } | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = sessionStorage.getItem("pryzz-gps-cache");
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { lat?: number; lon?: number; label?: string };
+    if (
+      typeof parsed.lat === "number" &&
+      typeof parsed.lon === "number" &&
+      typeof parsed.label === "string" &&
+      parsed.label.trim()
+    ) {
+      return { lat: parsed.lat, lon: parsed.lon, label: parsed.label };
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return null;
+}
+
 export default function PryzzPage() {
   const mounted = useSyncExternalStore(
     subscribeNoop,
@@ -148,9 +168,18 @@ export default function PryzzPage() {
   );
 
   const [currency, setCurrency] = useState<CurrencyCode>("NGN");
-  const [location, setLocation] = useState<string>("GRA, Port Harcourt");
-  const [customLocation, setCustomLocation] = useState<string>("GRA, Port Harcourt");
-  const [gpsCoords, setGpsCoords] = useState<{ lat: number; lon: number } | null>(null);
+  const [location, setLocation] = useState<string>(
+    () => readCachedGps()?.label ?? "GRA, Port Harcourt"
+  );
+  const [customLocation, setCustomLocation] = useState<string>(
+    () => readCachedGps()?.label ?? "GRA, Port Harcourt"
+  );
+  const [gpsCoords, setGpsCoords] = useState<{ lat: number; lon: number } | null>(
+    () => {
+      const c = readCachedGps();
+      return c ? { lat: c.lat, lon: c.lon } : null;
+    }
+  );
   const [locatingGps, setLocatingGps] = useState<boolean>(false);
   const [gpsError, setGpsError] = useState<string | null>(null);
   const [locationOpen, setLocationOpen] = useState<boolean>(false);
@@ -200,24 +229,6 @@ export default function PryzzPage() {
   // Warm up backend & auto-detect GPS ASAP on mount
   useEffect(() => {
     fetch(`${getApiBase()}/health`).catch(() => {});
-
-    try {
-      const cached = sessionStorage.getItem("pryzz-gps-cache");
-      if (cached) {
-        const parsed = JSON.parse(cached) as {
-          lat: number;
-          lon: number;
-          label: string;
-        };
-        if (parsed.lat && parsed.lon && parsed.label && !manualLocationChosenRef.current) {
-          setGpsCoords({ lat: parsed.lat, lon: parsed.lon });
-          setLocation(parsed.label);
-          setCustomLocation(parsed.label);
-        }
-      }
-    } catch {
-      // Ignore storage errors
-    }
 
     if (typeof navigator === "undefined" || !navigator.geolocation) return;
 
