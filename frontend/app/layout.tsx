@@ -28,6 +28,10 @@ export const metadata: Metadata = {
   title: "Pryzz — Real-Time Price Oracle & Local Store Navigator",
   description:
     "Scan live retail prices, compare verified neighborhood stores, and navigate directly to the lowest price nearby.",
+  icons: {
+    icon: "/icon.svg",
+    apple: "/apple-icon.png",
+  },
   appleWebApp: {
     capable: true,
     statusBarStyle: "black-translucent",

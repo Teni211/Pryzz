@@ -545,10 +545,27 @@ export default function PryzzPage() {
         <nav className="mx-auto flex w-full max-w-6xl items-center justify-between gap-2 px-3 pb-2.5 pt-[max(0.75rem,env(safe-area-inset-top))] sm:px-6 sm:py-3">
           <a
             href="#live-search"
-            className="flex min-h-[44px] items-center gap-2 rounded-full px-2 py-1 transition-opacity hover:opacity-90"
+            className="flex min-h-[44px] items-center gap-2.5 rounded-full px-2 py-1 transition-opacity hover:opacity-90"
           >
-            <span className="h-2.5 w-2.5 rounded-full bg-[#CCFF00] shadow-[0_0_12px_#CCFF00]" />
-            <span className="font-display text-lg font-bold tracking-tight sm:text-xl">
+            <svg
+              viewBox="0 0 36 42"
+              className="h-7 w-6 shrink-0"
+              fill="none"
+              aria-hidden="true"
+            >
+              <path
+                d="M3 4.5C3 2.015 5.015 0 7.5 0H18.5C27.613 0 35 7.387 35 16.5C35 25.613 27.613 33 18.5 33H12.5V39.6C12.5 41.2 10.6 42 9.5 40.8L3.8 34.4C3.28 33.8 3 33.03 3 32.23V4.5Z"
+                className="fill-[#0B0D12] dark:fill-white"
+              />
+              <circle
+                cx="18.5"
+                cy="16.5"
+                r="8.2"
+                className="fill-[#F7F8FA] dark:fill-[#000000]"
+              />
+              <circle cx="18.5" cy="16.5" r="5.4" fill="#CCFF00" />
+            </svg>
+            <span className="font-display text-xl font-bold tracking-tight">
               Pryzz
             </span>
           </a>
@@ -1140,6 +1157,38 @@ export default function PryzzPage() {
           activeLocation={location}
           onSelectQuery={handleRecommendationClick}
         />
+
+        <footer className="mx-auto mt-14 flex max-w-5xl flex-wrap items-center justify-between gap-4 border-t border-slate-900/[0.08] pt-6 dark:border-white/[0.08]">
+          <div className="flex items-center gap-2.5">
+            <svg
+              viewBox="0 0 36 42"
+              className="h-6 w-5 shrink-0"
+              fill="none"
+              aria-hidden="true"
+            >
+              <path
+                d="M3 4.5C3 2.015 5.015 0 7.5 0H18.5C27.613 0 35 7.387 35 16.5C35 25.613 27.613 33 18.5 33H12.5V39.6C12.5 41.2 10.6 42 9.5 40.8L3.8 34.4C3.28 33.8 3 33.03 3 32.23V4.5Z"
+                className="fill-[#0B0D12] dark:fill-white"
+              />
+              <circle
+                cx="18.5"
+                cy="16.5"
+                r="8.2"
+                className="fill-[#F7F8FA] dark:fill-[#000000]"
+              />
+              <circle cx="18.5" cy="16.5" r="5.4" fill="#CCFF00" />
+            </svg>
+            <span className="font-display text-sm font-bold tracking-tight">
+              Pryzz
+            </span>
+            <span className="font-mono text-[11px] text-slate-500 dark:text-white/45">
+              · Know the Price. Nail the Place.
+            </span>
+          </div>
+          <span className="font-mono text-[11px] text-slate-500 dark:text-white/45">
+            OpenStreetMap · Geoapify · Google Shopping · Gemini
+          </span>
+        </footer>
       </main>
     </div>
   );
